@@ -16,9 +16,10 @@ const INITIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 const VPN_LOSS_TIMEOUT: Duration = Duration::from_secs(5);
 const HOST_IPV6_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
-const HOST_IPV6_PROBE_ADDRESSES: [Ipv6Addr; 2] = [
+const HOST_IPV6_PROBE_ADDRESSES: [Ipv6Addr; 3] = [
     Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
     Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+    Ipv6Addr::new(0x2400, 0x3200, 0, 0, 0, 0, 0, 1),
 ];
 
 type AdbResult = Result<String, String>;

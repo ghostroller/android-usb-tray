@@ -40,7 +40,15 @@
 - 保持原包名和测试签名，在同一台 Redmi 上通过 ADB 升级至 APK 版本 2。旧 VPN 授权沿用，能力握手返回 `usb-tray-v1|0|ipv6|0`。Actions 通过了 JVM 分帧测试并上传 APK。 [APK 构建记录](https://github.com/ghostroller/gnirehtet-dualstack/actions/runs/48467795206)
 - 电脑没有公网 IPv6 默认路由。AUT 配置 `enable_ipv6 = true` 时记录了宿主 IPv6 TCP 探测失败，自动用 IPv4 建立共享。通过手机浏览器复验了 IPv4 HTTP，手机 VPN 没有添加 IPv6 地址。
 - 在独立的双栈测试 relay 上，真机 APK 确认 `prepared_ipv6` 并完成 USB 隧道握手。手机 TUN 获得 `fd00::2/128` 及 IPv4、IPv6 默认路由。此会话的 IPv4 HTTP 通过，停止 relay 后手机关闭 VPN 并移除 TUN 地址。
-- Windows Rust 测试覆盖 IPv6 TCP/UDP 转发。另一项测试通过真实 USB 的临时 ADB reverse 映射发送合成 IPv6 UDP 帧，Windows IPv6 回环返回了相同载荷，回复校验和通过。公网 IPv6 端到端验收仍需具备公网 IPv6 出口的电脑。
+- Windows Rust 测试覆盖 IPv6 TCP/UDP 转发。另一项测试通过真实 USB 的临时 ADB reverse 映射发送合成 IPv6 UDP 帧，Windows IPv6 回环返回了相同载荷，回复校验和通过。公网 IPv6 的后续验收见下节。
+
+### 公网 IPv6 端到端验收
+
+- Windows 原有以太网已启用 IPv6 路由器发现，当时只取得链路本地地址。通过 ADB 临时启用同一台 Redmi 的 RNDIS USB 共享，维持 `rndis,adb`，Windows USB 网卡取得可用的公网 IPv6 地址和 `::/0` 路由。Redmi 的 USB 共享上游显示为蜂窝接口 `ccmni3`。
+- Windows 直连阿里云公共 DNS 的 IPv6 TCP 443 和 UDP 53 均成功，Cloudflare 和 Google 的 IPv6 TCP 443 探测均超时。AUT 将 `2400:3200::1` 加入探测列表，在该出口成功协商双栈。 [阿里云公共 DNS 地址](https://help.aliyun.com/zh/dns/free-service-disclaimer)
+- TCP 测试在 Redmi 上通过已授权 VPN 向固定公网 IPv6 地址发起带主机名校验的 HTTPS 请求，收到 TLS 1.3 的 `HTTP/1.1 200 OK`。Windows 观察到同一 IPv6 目的地址的连接由 AUT 进程持有。 [HTTPS 测试端点](https://t.bt.cn/ipv6/)
+- UDP 测试在 Redmi 上向 `[2400:3200::1]:53` 发送 DNS 查询并收到有效应答。Windows 在 RNDIS 出口捕获了匹配的请求和回复，DNS 事务 ID 与 Redmi 一致，Windows UDP 源端口归属同一 AUT 进程。
+- 测试路径为 Redmi 应用 → VPN → USB → Windows AUT → RNDIS → Redmi 蜂窝网。结束后移除了测试 VPN、ADB reverse、临时探针和监听，手机恢复充电加 ADB。
 
 ### ADB 安装对照
 

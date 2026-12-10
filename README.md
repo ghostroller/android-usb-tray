@@ -45,7 +45,7 @@ gnirehtet Rust relay 随桌面程序构建，在同一进程内按需启动，�
 
 默认 relay 端口为 `31416`，可通过 `relay_port` 调整。托盘会在 VPN 授权及隧道握手后显示连接成功，在手机在线时可修改断线策略并等待 APK 确认。
 
-将配置改为 `enable_ipv6 = true` 并重启托盘，可为「使用电脑网络」启用双栈。每次新建会话时，应用先确认 APK 支持 IPv6，再尝试从电脑经 IPv6 连接 Cloudflare 和 Google 的公开端点的 TCP 443 端口。任一连接成功即可继续协商 IPv6，每个端点最多等待 750 毫秒。探测只尝试 TCP 连接。[Cloudflare 端点](https://developers.cloudflare.com/1.1.1.1/infrastructure/network-operators/) · [Google 端点](https://developers.google.com/speed/public-dns/docs/using)
+将配置改为 `enable_ipv6 = true` 并重启托盘，可为「使用电脑网络」启用双栈。每次新建会话时，应用先确认 APK 支持 IPv6，再尝试从电脑经 IPv6 依次连接 Cloudflare、Google 和阿里云公共 DNS 的公开端点的 TCP 443 端口。任一连接成功即可继续协商 IPv6，每个端点最多等待 750 毫秒。探测只尝试 TCP 连接。[Cloudflare 端点](https://developers.cloudflare.com/1.1.1.1/infrastructure/network-operators/) · [Google 端点](https://developers.google.com/speed/public-dns/docs/using) · [阿里云端点](https://help.aliyun.com/zh/dns/free-service-disclaimer)
 
 旧版 APK、探测失败或电脑 IPv6 套接字不可用时，新会话使用 IPv4，并在托盘和日志显示原因。双栈会话需要 APK 明确确认相应 VPN 设置。单次会话的 relay 重启沿用选定模式，重新插拔后重新判断。双栈转发覆盖普通的单播 TCP/UDP，探测结果用于判断电脑的 IPv6 TCP 上游。
 
