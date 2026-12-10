@@ -35,9 +35,9 @@ disconnect_grace_ms = 2500
 ### 使用电脑网络
 
 1. 解压官方 gnirehtet 的 Windows Rust 版本，在配置中设置 `relay_path`，或将 `gnirehtet.exe` 加入 PATH。 [gnirehtet v2.5.1](https://github.com/Genymobile/gnirehtet/releases/tag/v2.5.1)
-2. 用 JDK 17、Android SDK Platform 35 和 Build-Tools 35.0.0 构建定制 APK。指定 SDK 根目录及 JDK 目录即可运行 `pwsh -File android/build-apk.ps1 -SdkRoot <SDK目录> -JavaHome <JDK目录>`。
-3. 将生成的 `android/out/android-usb-tray-vpn.apk` 放到配置文件旁，或设置 `apk_path` 指向该文件。测试 APK 使用调试签名，后续升级安装需使用同一签名。
-4. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装定制 APK，首次安装或运行时按手机提示确认安装和 VPN 授权。
+2. 从 [gnirehtet-dualstack 的 GitHub Actions](https://github.com/ghostroller/gnirehtet-dualstack/actions/workflows/android-usb-tray-vpn.yml) 打开成功的构建，在 **Artifacts** 中下载并解压 `android-usb-tray-vpn-debug`。APK 源码与自定义签名构建方式见[客户端构建说明](https://github.com/ghostroller/gnirehtet-dualstack/tree/master/android-usb-tray-vpn)。
+3. 将 `android-usb-tray-vpn.apk` 放到配置文件旁，或设置 `apk_path` 指向该文件。Actions 的调试产物每次使用临时签名。已安装 APK 的覆盖升级要求沿用原有签名。
+4. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
 
 默认 relay 端口为 `31416`，可通过 `relay_port` 调整。托盘会在 VPN 授权及隧道握手后显示连接成功，在手机在线时可修改断线策略并等待 APK 确认。
 

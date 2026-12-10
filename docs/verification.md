@@ -19,7 +19,23 @@
 
 - 官方 gnirehtet Rust 2.5.1 relay 在 Windows 启动了监听，并完成本地握手测试。配合模拟 ADB 验证了保留策略下 relay 异常退出后沿用原 token 和映射重试，以及关闭策略下的映射清理和端口重绑。
 - 定制 APK 用 Android Platform 35 和 Build-Tools 35.0.0 编译，调试签名通过 `apksigner verify`。
-- 当前 Redmi 的 ADB 安装返回 `INSTALL_FAILED_USER_RESTRICTED`。尝试从手机的 Download 文件夹安装后，ADB 仍查询不到包名，客户端握手也未收到响应。VPN 授权、隧道联网、在线修改策略以及实际失联和快速重插仍需在手机成功安装后验收。
+- 定制 APK 已在当前 Redmi 真机通过 ADB 安装，Android 客户端应答了桌面协议探测。VPN 授权、网络转发和实际断线的结果见下节。
+
+### IPv4 USB 实拔实插复验
+
+- 先使用 AUT 首版和官方 gnirehtet 2.5.1 Rust CLI。手机确认系统 VPN 后，浏览器通过 USB 隧道访问电脑上的 IPv4 HTTP 测试页。分别物理拔线验证关闭和保留 VPN 两种策略。手机状态符合选择，Windows 的 31416 监听均释放，重新插线后两种策略都恢复了 HTTP 请求。
+- 保持同一个已授权 APK，替换为 gnirehtet-dualstack 的本地改版 CLI，继续以 IPv4 模式运行。首次 HTTP 转发和拔线清理通过。一次重插时，HyperOS 的 Greezer 拒绝了缓存进程的控制广播，导致原路径误发起安装。日志可见 `Greezer Denial`，失败发生在 APK 握手阶段。
+- AUT 改用前台控制广播。已装 APK 暂无应答时，先打开不带会话参数的客户端入口并重试握手。只有查不到包时才尝试安装。
+- 修复后再次实拔实插，旧会话释放桌面资源，新 USB transport 自动建立会话。手机 IPv4 HTTP 请求成功，APK 安装时间未变化。浏览器对公网 IPv4 地址的 HTTPS 探测也成功，Windows 在改版 relay 进程上观察到相应的 TCP 外连。验收后测试 VPN、专属 reverse 映射和监听均已回收。
+- 测试用独立临时配置，避免重复启动已有的 scrcpy，本轮集中验证反向共享与会话清理。改版 relay 通过外置 CLI 执行，IPv6 与进程内嵌入另行验收。
+- APK 源码已迁至 gnirehtet-dualstack。GitHub Actions 构建、验证并上传了调试签名的 APK，下载可校验。本机验收沿用此前已授权的 APK。 [APK 构建记录](https://github.com/ghostroller/gnirehtet-dualstack/actions/runs/48462041723)
+
+### ADB 安装对照
+
+- 官方 Windows Rust CLI 执行 `gnirehtet install <serial>` 返回 `Success`，手机已存在的官方 2.5.1 同版本完成覆盖，包更新时间刷新。上游安装命令为 `adb -s <serial> install -r <apk>`。 [gnirehtet v2.5.1 安装实现](https://github.com/Genymobile/gnirehtet/blob/v2.5.1/relay-rust/src/main.rs#L470-L500)
+- 同一 CLI 用 `GNIREHTET_APK` 指向定制 APK，流式首次安装返回 `INSTALL_FAILED_USER_RESTRICTED`。改用 `adb install --no-streaming -r` 后收到同样的结果。
+- 两次失败都伴随 HyperOS 安全中心的 `AdbInstallActivity` 因 `Unknown authority guard` 崩溃，安装验证随后超时。系统仍登记了提供该 authority 的小米组件 `com.miui.guardprovider`，机主用户的活动包状态为 `installed=false`。官方覆盖结果仅验证了已存在的官方 APK 更新路径。
+- 为机主用户恢复手机内已有的 GuardProvider 后，项目使用的 `adb -t <transport> install -r <apk>` 正常显示 HyperOS 安装确认窗口。用户在手机上确认后，流式首次安装返回 `Success`。`pm path` 查到定制包，客户端对有序 HELLO 广播确认 `usb-tray-v1|0|protocol1|0`。
 
 ## Windows 托盘和启动
 
@@ -35,4 +51,4 @@ cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 ```
 
-以上检查全部通过，共 15 项单元测试。
+首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。

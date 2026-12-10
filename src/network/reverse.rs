@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const PACKAGE: &str = "io.github.ghostroller.androidusbtray.vpn";
 const RECEIVER: &str = "io.github.ghostroller.androidusbtray.vpn/.ControlReceiver";
 const ACTIVITY: &str = "io.github.ghostroller.androidusbtray.vpn/.ConsentActivity";
 const CONTROL_ACTION: &str = "io.github.ghostroller.androidusbtray.vpn.CONTROL";
@@ -419,17 +420,40 @@ fn ensure_client(
     mut adb: impl FnMut(&[&str]) -> AdbResult,
     apk: &Path,
 ) -> Result<(), ReverseError> {
-    if control(&mut adb, "hello", "0", false).is_ok_and(|ack| ack.state == "protocol1") {
-        return Ok(());
+    let no_reply = match control(&mut adb, "hello", "0", false) {
+        Ok(ack) if ack.state == "protocol1" => return Ok(()),
+        Ok(ack) => {
+            return Err(ReverseError::user_retry(format!(
+                "Incompatible Android VPN APK ({})",
+                ack.state
+            )));
+        }
+        Err(error) => error,
+    };
+    let packages = adb(&[
+        "shell", "pm", "list", "packages", "--user", "current", PACKAGE,
+    ])?;
+    let package = format!("package:{PACKAGE}");
+    if packages.lines().any(|line| line.trim() == package) {
+        // Launch without a session so a cached APK can respond without opening a VPN.
+        adb(&[
+            "shell", "am", "start", "-W", "--user", "current", "-n", ACTIVITY,
+        ])
+        .map_err(|error| {
+            format!(
+                "Cannot open installed Android VPN APK: {error}. Initial control error: {no_reply}"
+            )
+        })?;
+    } else {
+        let path = apk.to_str().filter(|_| apk.is_file()).ok_or_else(|| {
+            ReverseError::user_retry(format!(
+                "Download the Android USB Tray VPN APK and configure its path ({})",
+                apk.display()
+            ))
+        })?;
+        adb(&["install", "-r", path])
+            .map_err(|err| ReverseError::user_retry(format!("Cannot install VPN APK: {err}")))?;
     }
-    let path = apk.to_str().filter(|_| apk.is_file()).ok_or_else(|| {
-        ReverseError::user_retry(format!(
-            "Build the Android USB Tray VPN APK and configure its path ({})",
-            apk.display()
-        ))
-    })?;
-    adb(&["install", "-r", path])
-        .map_err(|err| ReverseError::user_retry(format!("Cannot install VPN APK: {err}")))?;
     let response = control(&mut adb, "hello", "0", false)?;
     if response.state == "protocol1" {
         Ok(())
@@ -475,6 +499,8 @@ fn control(
         "shell",
         "am",
         "broadcast",
+        // HyperOS can defer ordinary broadcasts when the VPN app is cached.
+        "--receiver-foreground",
         "--user",
         "current",
         "--include-stopped-packages",
@@ -555,6 +581,46 @@ mod tests {
         assert_eq!(
             parse_ack(&output.replace("result=-1", "result=0"), "abc"),
             None
+        );
+    }
+
+    #[test]
+    fn unresponsive_installed_client_is_retried_without_installing() {
+        let error = ensure_client(
+            |args| match args {
+                ["shell", "am", "broadcast", ..] => {
+                    assert!(args.contains(&"--receiver-foreground"));
+                    Ok("Broadcast completed: result=0".into())
+                }
+                [
+                    "shell",
+                    "pm",
+                    "list",
+                    "packages",
+                    "--user",
+                    "current",
+                    PACKAGE,
+                ] => Ok(format!("package:{PACKAGE}\r\n")),
+                [
+                    "shell",
+                    "am",
+                    "start",
+                    "-W",
+                    "--user",
+                    "current",
+                    "-n",
+                    ACTIVITY,
+                ] => Ok("Status: ok".into()),
+                _ => panic!("installed APK should not be reinstalled: {args:?}"),
+            },
+            Path::new("existing.apk"),
+        )
+        .unwrap_err();
+        assert!(!error.needs_user_retry);
+        assert!(
+            error
+                .to_string()
+                .contains("Android VPN hello returned no matching acknowledgement")
         );
     }
 
