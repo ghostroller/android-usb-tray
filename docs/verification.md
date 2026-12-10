@@ -79,3 +79,9 @@ cargo clippy --offline --locked --all-targets -- -D warnings
 ```
 
 首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。 内嵌 relay 后通过 18 项测试，接入双栈 APK 协议后通过 21 项测试。 接入独立手机屏幕控制后通过 27 项桌面测试。
+
+## 单仓库迁移验证
+
+- 桌面端与 relay 分别组成 `crates/aut` 和 `crates/relay`，共同使用根目录的 `Cargo.lock`。桌面端通过工作区内的路径解析 relay。从根目录离线构建 Windows 发布版并执行 `--scan`，成功识别已连接的 Redmi。
+- 从根目录运行 `cargo test --workspace --all-targets --locked --offline`，桌面端 27 项、relay 单元及集成测试 43 项通过。原 relay 的 1 项基准测试仍标记为忽略。格式检查和仅针对桌面 crate 的严格 Clippy 检查通过，迁入的 relay 保留原有 lint。
+- `android` 目录包含同一个配套 APK 的 VPN、暗屏和拔线恢复实现。迁移的 Java 源码逐字节一致。本机执行 `android/build-apk.ps1 -Test`，报文测试、签名和 ZIP 对齐通过。包名为 `io.github.ghostroller.androidusbtray.vpn`，版本为 `0.1.1`，`versionCode` 为 3。本机产物使用此前真机测试的签名。

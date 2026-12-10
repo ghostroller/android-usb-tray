@@ -2,6 +2,14 @@
 
 Android USB Tray 在已授权的 Android 手机通过 USB 接入时启动 scrcpy。Windows 托盘可选择目标设备、控制投屏和双向网络共享、设置登录自启，以及查看日志。Linux 和 macOS 保留前台入口，首版在 Windows 验收。
 
+## 仓库结构
+
+| 目录 | 内容 |
+| --- | --- |
+| `crates/aut` | Rust 桌面托盘、USB 会话、ADB 和平台适配，构建产物为 `android-usb-tray`。 |
+| `crates/relay` | 由桌面端通过工作区路径依赖使用的 Rust 转发库，支持 IPv4 和 IPv6。 |
+| `android` | 一个配套 APK，包含反向共享的 VPN 服务和投屏时的暗屏助手。 |
+
 ## 构建和运行
 
 Windows x64 可从 [AUT Releases](https://github.com/ghostroller/android-usb-tray/releases) 下载便携包。解压后运行 `Start Android USB Tray.cmd`，启动器会读取同目录的 `config.toml`，并使用随包提供的配套 APK。请将 ADB 加入 PATH，或在配置中设置 `adb_path`。启用投屏时还需 scrcpy。
@@ -10,9 +18,17 @@ Windows x64 可从 [AUT Releases](https://github.com/ghostroller/android-usb-tra
 2. 在手机启用 USB 调试，插线并允许本机调试。运行 `cargo run -- --scan` 查看连接类型、授权状态和 ADB transport。
 3. 运行 `cargo run` 启动 Windows 托盘。使用 `cargo run -- --monitor` 可在终端查看状态，按 Ctrl+C 收尾退出。
 
-首次构建时 Cargo 通过 SSH 拉取固定版本的 Rust relay，需要可用的 GitHub SSH 凭据。
+从仓库根目录运行 Cargo，默认构建桌面端及工作区内的 relay。用 `cargo test --workspace --locked` 运行两个 crate 的测试，用 `cargo build --release --locked` 生成 `target\release\android-usb-tray.exe`。Windows 首次启动在 `%LOCALAPPDATA%\AndroidUSBTray\config.toml` 生成配置，日志也写入该目录。
 
-Windows 首次启动在 `%LOCALAPPDATA%\AndroidUSBTray\config.toml` 生成配置，日志写到同目录的 `android-usb-tray.log`。发布构建使用 `cargo build --release`，可直接启动 `target\release\android-usb-tray.exe`。
+### 构建配套 APK
+
+在 Windows 上安装 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，再从仓库根目录运行。
+
+```powershell
+pwsh -File .\android\build-apk.ps1 -Test
+```
+
+产物位于 `android/out/android-usb-tray-vpn.apk`。脚本使用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，也可用 `-SdkRoot` 指定 Android SDK。正式发行沿用既有签名。 [APK 构建与签名说明](android/README.md) · [APK 构建工作流](.github/workflows/android-usb-tray-vpn.yml)
 
 默认自动投屏、关闭自动共享、关闭登录自启，并设置已建立的隧道失联后关闭手机 VPN。只接入一台 USB 设备时可自动选中。多台设备接入时在托盘选择序列号。手动停止投屏或共享只对本次接入生效。
 
@@ -46,9 +62,9 @@ disconnect_grace_ms = 2500
 
 ### 使用电脑网络
 
-gnirehtet Rust relay 随桌面程序构建，在同一进程内按需启动，默认使用 IPv4 TCP/UDP 转发。旧配置中的 `relay_path` 会被忽略。 [relay 源码](https://github.com/ghostroller/gnirehtet-dualstack/tree/bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7/relay-rust)
+工作区中的 Rust relay 随桌面程序构建，在同一进程内按需启动，默认使用 IPv4 TCP/UDP 转发。旧配置中的 `relay_path` 会被忽略。 [Relay 源码与来源](crates/relay)
 
-1. 便携包已提供正式签名的 APK。源码构建可从 [gnirehtet-dualstack Releases](https://github.com/ghostroller/gnirehtet-dualstack/releases) 下载配套的 `android-usb-tray-vpn.apk`。
+1. 便携包提供正式签名的 APK。源码构建按上面的步骤生成配套的 `android-usb-tray-vpn.apk`。
 2. 将 APK 放到配置文件旁，或用 `apk_path` 指定。AUT 会复用已安装的兼容客户端。覆盖升级请使用同签名的 APK；从旧调试签名切换到正式签名时，先卸载旧客户端，再安装新版并重新授权 VPN。
 3. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
 
