@@ -4,6 +4,8 @@ Android USB Tray 在已授权的 Android 手机通过 USB 接入时启动 scrcpy
 
 ## 构建和运行
 
+Windows x64 可从 [AUT Releases](https://github.com/ghostroller/android-usb-tray/releases) 下载便携包。解压后运行 `Start Android USB Tray.cmd`，启动器会读取同目录的 `config.toml`，并使用随包提供的配套 APK。请将 ADB 加入 PATH，或在配置中设置 `adb_path`。启用投屏时还需 scrcpy。
+
 1. 安装 Rust、Android SDK Platform-Tools 和 scrcpy，使 `adb` 和 `scrcpy` 可从 PATH 调用。
 2. 在手机启用 USB 调试，插线并允许本机调试。运行 `cargo run -- --scan` 查看连接类型、授权状态和 ADB transport。
 3. 运行 `cargo run` 启动 Windows 托盘。使用 `cargo run -- --monitor` 可在终端查看状态，按 Ctrl+C 收尾退出。
@@ -39,8 +41,8 @@ disconnect_grace_ms = 2500
 
 gnirehtet Rust relay 随桌面程序构建，在同一进程内按需启动，默认使用 IPv4 TCP/UDP 转发。旧配置中的 `relay_path` 会被忽略。 [relay 源码](https://github.com/ghostroller/gnirehtet-dualstack/tree/bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7/relay-rust)
 
-1. 从 [gnirehtet-dualstack 的 GitHub Actions](https://github.com/ghostroller/gnirehtet-dualstack/actions/workflows/android-usb-tray-vpn.yml) 打开成功的构建，在 **Artifacts** 中下载并解压 `android-usb-tray-vpn-debug`。APK 源码与自定义签名构建方式见[客户端构建说明](https://github.com/ghostroller/gnirehtet-dualstack/tree/master/android-usb-tray-vpn)。
-2. 将 `android-usb-tray-vpn.apk` 放到配置文件旁，或设置 `apk_path` 指向该文件。Actions 的调试产物每次使用临时签名。已安装 APK 的覆盖升级要求沿用原有签名。
+1. 便携包已提供正式签名的 APK。源码构建可从 [gnirehtet-dualstack Releases](https://github.com/ghostroller/gnirehtet-dualstack/releases) 下载配套的 `android-usb-tray-vpn.apk`。
+2. 将 APK 放到配置文件旁，或用 `apk_path` 指定。AUT 会复用已安装的兼容客户端。覆盖升级请使用同签名的 APK；从旧调试签名切换到正式签名时，先卸载旧客户端，再安装新版并重新授权 VPN。
 3. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
 
 默认 relay 端口为 `31416`，可通过 `relay_port` 调整。托盘会在 VPN 授权及隧道握手后显示连接成功，在手机在线时可修改断线策略并等待 APK 确认。
