@@ -4,7 +4,7 @@ This Android companion lets [Android USB Tray](https://github.com/ghostroller/an
 
 The first connection requires Android VPN consent. The companion uses IPv4 unless the Tray explicitly prepares a dual-stack session with a compatible relay and usable IPv6 egress.
 
-The Windows portable bundle includes the signed companion APK. [Android USB Tray Releases](https://github.com/ghostroller/android-usb-tray/releases)
+The Windows installer and portable bundle include the signed companion APK. [Android USB Tray Releases](https://github.com/ghostroller/android-usb-tray/releases)
 
 ## Build on Windows
 
@@ -18,7 +18,7 @@ Add `-Test` to run the host packet framing tests before packaging.
 
 The build writes `android/out/android-usb-tray-vpn.apk`. Put it beside the Tray's configuration file or set the Tray's `apk_path` to its location. The build uses `out/debug.keystore` by default and reuses that file on subsequent builds on the same machine.
 
-The [APK workflow](../.github/workflows/android-usb-tray-vpn.yml) uploads a debug-signed `android-usb-tray-vpn-debug` artifact for testing. Each run generates a temporary test key. Upgrades require the installed APK's signing key. To switch signing identities, uninstall the installed copy, install the replacement and grant VPN consent again.
+The [Windows CI workflow](../.github/workflows/windows-ci.yml) uploads a debug-signed `android-usb-tray-vpn-debug` artifact for testing and uses the same APK in its Windows test packages. Each run generates a temporary test key. Upgrades require the installed APK's signing key. To switch signing identities, uninstall the installed copy, install the replacement and grant VPN consent again.
 
 ## Sign with an existing key
 

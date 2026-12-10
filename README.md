@@ -12,7 +12,12 @@ Android USB Tray 在已授权的 Android 手机通过 USB 接入时启动 scrcpy
 
 ## 构建和运行
 
-Windows x64 可从 [AUT Releases](https://github.com/ghostroller/android-usb-tray/releases) 下载便携包。解压后运行 `Start Android USB Tray.cmd`，启动器会读取同目录的 `config.toml`，并使用随包提供的配套 APK。请将 ADB 加入 PATH，或在配置中设置 `adb_path`。启用投屏时还需 scrcpy。
+Windows x64 的安装版和便携版使用同一套桌面程序与 Android 配套 APK。下载当前版本已上传的包。 [AUT Releases](https://github.com/ghostroller/android-usb-tray/releases)
+
+- **安装版**运行 `*-setup.exe`，按当前用户安装，无需管理员权限。默认安装到 `%LOCALAPPDATA%\Programs\Android USB Tray`，可从开始菜单启动。配置、日志和配套 APK 位于 `%LOCALAPPDATA%\AndroidUSBTray`。升级前安装器会请求已运行的安装版托盘正常退出，配置和登录自启设置继续沿用。Windows 应用列表可卸载，卸载保留配置和日志，并清理指向该安装版的登录自启项。
+- **便携版**解压到固定的可写目录，再运行 `Start Android USB Tray.cmd`。它使用同目录的 `config.toml` 和 APK。移动目录后，需重新设置登录自启。
+
+右键托盘图标可开启 **Start at sign-in**，并设置自动投屏、熄屏和网络共享。初次运行须将 ADB 加入 PATH，或在配置中设置 `adb_path`。启用投屏时还需 scrcpy。
 
 1. 安装 Rust、Android SDK Platform-Tools 和 scrcpy，使 `adb` 和 `scrcpy` 可从 PATH 调用。
 2. 在手机启用 USB 调试，插线并允许本机调试。运行 `cargo run -- --scan` 查看连接类型、授权状态和 ADB transport。
@@ -28,7 +33,7 @@ Windows x64 可从 [AUT Releases](https://github.com/ghostroller/android-usb-tra
 pwsh -File .\android\build-apk.ps1 -Test
 ```
 
-产物位于 `android/out/android-usb-tray-vpn.apk`。脚本使用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，也可用 `-SdkRoot` 指定 Android SDK。正式发行沿用既有签名。 [APK 构建与签名说明](android/README.md) · [APK 构建工作流](.github/workflows/android-usb-tray-vpn.yml)
+产物位于 `android/out/android-usb-tray-vpn.apk`。脚本使用 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，也可用 `-SdkRoot` 指定 Android SDK。正式发行沿用既有签名。 [APK 构建与签名说明](android/README.md) · [Windows CI](.github/workflows/windows-ci.yml)
 
 默认自动投屏、关闭自动共享、关闭登录自启，并设置已建立的隧道失联后关闭手机 VPN。只接入一台 USB 设备时可自动选中。多台设备接入时在托盘选择序列号。手动停止投屏或共享只对本次接入生效。
 
@@ -50,6 +55,16 @@ disconnect_grace_ms = 2500
 
 设备识别读取 `adb track-devices --proto-text` 的连接类型。ADB 查询错误暂停自动动作并退避，ADB 暂时离线保留会话，连续观测到 USB transport 缺失后回收资源。若首次重见同一序列号时 transport 已更换，会建立新会话。应用发起的 USB 功能切换有独立的重枚举窗口。轮询仍可能错过两次快照之间发生且未改变 transport 的变化。 [ADB 设备状态协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/proto/adb_host.proto)
 
+### 构建 Windows 安装包和便携包
+
+构建配套 APK 并安装 Inno Setup 6 后，从仓库根目录运行。默认生成文件名带有 debug 的测试包。若 `ISCC.exe` 位置不同，可用 `-InnoSetup` 指定。
+
+```powershell
+pwsh -File .\packaging\build-windows.ps1
+```
+
+脚本构建 Windows x64 程序，在 `target/windows-packages` 生成安装包、便携 ZIP 和 SHA-256 校验文件。可用 `-ApkPath` 指定其他已签名 APK。正式发行需要传入 `-ReleasePackage` 和 `-ApkPath`，指定用现有 release 密钥签好的 APK。Windows CI 会构建调试签名 APK，运行 Rust、APK 和安装回归测试，再上传测试包。CI 的调试签名每次会变动，适合测试安装，替换已有正式版 APK 时需要先卸载手机端的旧 APK。 [Windows CI](.github/workflows/windows-ci.yml)
+
 ## 投屏期间熄屏
 
 默认保持手机屏幕行为。需要熄灭手机物理屏幕并继续投屏时，可勾选托盘的 **Keep phone screen dark while mirroring**，或设置 `dark_screen_while_mirroring = true`。此功能需要 Android USB Tray VPN APK v0.1.1 或更新版本。缺少客户端时 AUT 会使用 `apk_path` 安装，已有旧版时请先升级。单独启用熄屏功能无需连接 VPN。
@@ -64,7 +79,7 @@ disconnect_grace_ms = 2500
 
 工作区中的 Rust relay 随桌面程序构建，在同一进程内按需启动，默认使用 IPv4 TCP/UDP 转发。旧配置中的 `relay_path` 会被忽略。 [Relay 源码与来源](crates/relay)
 
-1. 便携包提供正式签名的 APK。源码构建按上面的步骤生成配套的 `android-usb-tray-vpn.apk`。
+1. 正式 Windows 安装包和便携包提供正式签名的 APK。源码构建按上面的步骤生成配套的 `android-usb-tray-vpn.apk`。
 2. 将 APK 放到配置文件旁，或用 `apk_path` 指定。AUT 会复用已安装的兼容客户端。覆盖升级请使用同签名的 APK；从旧调试签名切换到正式签名时，先卸载旧客户端，再安装新版并重新授权 VPN。
 3. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
 

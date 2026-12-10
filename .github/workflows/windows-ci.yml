@@ -1,0 +1,43 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the Rust workspace
+        run: cargo test --workspace --locked
+      - name: Test framing and build the debug-signed APK
+        working-directory: android
+        shell: pwsh
+        run: .\build-apk.ps1 -JavaHome $env:JAVA_HOME_17_X64 -Test
+      - name: Build the Windows installer and portable ZIP
+        shell: pwsh
+        run: .\packaging\build-windows.ps1
+      - name: Check install, upgrade and uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/windows-packages -Filter '*-debug-setup.exe' -File
+          .\packaging\test-windows-installer.ps1 -SetupPath $setup.FullName
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-usb-tray-windows-x64-debug
+          path: target/windows-packages
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-usb-tray-vpn-debug
+          path: android/out/android-usb-tray-vpn.apk
+          if-no-files-found: error
