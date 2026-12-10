@@ -30,9 +30,11 @@ impl SharingMode {
 pub struct Config {
     pub adb_path: PathBuf,
     pub scrcpy_path: PathBuf,
-    pub relay_path: PathBuf,
+    #[serde(rename = "relay_path", skip_serializing)]
+    _legacy_relay_path: Option<PathBuf>,
     pub apk_path: PathBuf,
     pub relay_port: u16,
+    pub enable_ipv6: bool,
     pub device_serial: Option<String>,
     pub poll_interval_ms: u64,
     pub disconnect_grace_ms: u64,
@@ -47,9 +49,10 @@ impl Default for Config {
         Self {
             adb_path: "adb".into(),
             scrcpy_path: "scrcpy".into(),
-            relay_path: "gnirehtet".into(),
+            _legacy_relay_path: None,
             apk_path: "android-usb-tray-vpn.apk".into(),
             relay_port: 31416,
+            enable_ipv6: false,
             device_serial: None,
             poll_interval_ms: 1000,
             disconnect_grace_ms: 2500,
@@ -86,7 +89,6 @@ impl Config {
         for (name, path) in [
             ("adb_path", &self.adb_path),
             ("scrcpy_path", &self.scrcpy_path),
-            ("relay_path", &self.relay_path),
             ("apk_path", &self.apk_path),
         ] {
             ensure!(!path.as_os_str().is_empty(), "{name} cannot be empty");
@@ -135,18 +137,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn accepts_old_relay_path_without_saving_it_again() {
+        let config: Config =
+            toml::from_str("relay_path = 'gnirehtet.exe'\nrelay_port = 45678").unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.relay_port, 45678);
+        assert!(!config.enable_ipv6);
+        assert!(!toml::to_string(&config).unwrap().contains("relay_path"));
+    }
+
+    #[test]
     fn saves_settings_over_an_existing_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         Config::default().save(&path).unwrap();
         let mut config = Config::load(&path).unwrap();
         config.auto_mirror = false;
+        config.enable_ipv6 = true;
         config.device_serial = Some("phone".into());
         config.sharing_mode = SharingMode::PhoneToComputer;
         config.save(&path).unwrap();
 
         let saved = Config::load(&path).unwrap();
         assert!(!saved.auto_mirror);
+        assert!(saved.enable_ipv6);
         assert_eq!(saved.device_serial.as_deref(), Some("phone"));
         assert_eq!(saved.sharing_mode, SharingMode::PhoneToComputer);
     }

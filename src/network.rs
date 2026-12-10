@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use crate::adb::Adb;
-use crate::config::{Config, SharingMode, resolve_tool};
+use crate::config::{Config, SharingMode};
 use crate::session::{Backoff, Connection};
 
 use forward::ForwardSession;
@@ -169,6 +169,10 @@ impl Sharing {
                             format!("VPN sharing failed: {error}")
                         }
                     };
+                    if !self.failed {
+                        self.status.push_str(" | ");
+                        self.status.push_str(reverse.ip_mode_status());
+                    }
                     if let Some(error) = policy_error {
                         self.status
                             .push_str(&format!(" | VPN policy unconfirmed: {error}"));
@@ -194,22 +198,24 @@ impl Sharing {
         match self.wanted {
             SharingMode::Off => self.status = "Off".into(),
             SharingMode::ComputerToPhone => {
-                let relay = resolve_tool(path, &config.relay_path);
                 let apk = path.with_file_name(&config.apk_path);
                 match Reverse::start(
                     target,
-                    &relay,
                     &apk,
                     config.relay_port,
                     config.close_vpn_on_disconnect,
+                    config.enable_ipv6,
                 ) {
                     Ok(reverse) => {
+                        self.status = format!(
+                            "VPN started; waiting for Android | {}",
+                            reverse.ip_mode_status()
+                        );
                         self.active = Some(Active::Reverse(reverse));
                         *retained = None;
                         self.applied_policy = Some(config.close_vpn_on_disconnect);
                         self.policy_retry.reset();
                         self.retry.reset();
-                        self.status = "VPN started; waiting for Android".into();
                     }
                     Err(error) => {
                         self.retry.fail(Instant::now());

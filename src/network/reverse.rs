@@ -1,13 +1,10 @@
-use crate::process::{ManagedChild, quiet_command};
 use crate::session::Backoff;
+use relaylib::{IpMode, RelayConfig, RelayHandle, start_relay};
 use std::fmt;
-use std::io::{BufRead, BufReader};
-use std::net::{Ipv4Addr, TcpListener};
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::io;
+use std::net::{Ipv6Addr, SocketAddrV6, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const PACKAGE: &str = "io.github.ghostroller.androidusbtray.vpn";
@@ -15,10 +12,14 @@ const RECEIVER: &str = "io.github.ghostroller.androidusbtray.vpn/.ControlReceive
 const ACTIVITY: &str = "io.github.ghostroller.androidusbtray.vpn/.ConsentActivity";
 const CONTROL_ACTION: &str = "io.github.ghostroller.androidusbtray.vpn.CONTROL";
 const START_ACTION: &str = "io.github.ghostroller.androidusbtray.vpn.START";
-const RELAY_READY_TIMEOUT: Duration = Duration::from_secs(4);
 const INITIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(120);
 const VPN_LOSS_TIMEOUT: Duration = Duration::from_secs(5);
+const HOST_IPV6_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+const HOST_IPV6_PROBE_ADDRESSES: [Ipv6Addr; 2] = [
+    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+];
 
 type AdbResult = Result<String, String>;
 
@@ -73,15 +74,30 @@ impl fmt::Display for ReverseError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionIpMode {
+    Ipv4Only,
+    Ipv4Fallback(&'static str),
+    DualStack,
+}
+
+impl SessionIpMode {
+    fn relay_mode(self) -> IpMode {
+        match self {
+            Self::DualStack => IpMode::DualStack,
+            Self::Ipv4Only | Self::Ipv4Fallback(_) => IpMode::Ipv4Only,
+        }
+    }
+}
+
 pub(crate) struct Reverse {
-    relay: Option<ManagedChild>,
-    relay_path: PathBuf,
+    relay: Option<RelayHandle>,
     relay_port: u16,
+    ip_mode: SessionIpMode,
     recovery: Option<RelayRecovery>,
     close_on_loss: bool,
     token: String,
     socket: String,
-    destination: String,
     mapping_may_exist: bool,
     vpn_may_exist: bool,
     last_state: Option<ReverseStatus>,
@@ -97,29 +113,39 @@ struct RelayRecovery {
 
 impl Reverse {
     pub(crate) fn start(
-        mut adb: impl FnMut(&[&str]) -> AdbResult,
-        relay: &Path,
+        adb: impl FnMut(&[&str]) -> AdbResult,
         apk: &Path,
         port: u16,
         close: bool,
+        enable_ipv6: bool,
+    ) -> Result<Self, StartError> {
+        Self::start_with_probe(adb, apk, port, close, enable_ipv6, host_has_ipv6_egress)
+    }
+
+    fn start_with_probe(
+        mut adb: impl FnMut(&[&str]) -> AdbResult,
+        apk: &Path,
+        port: u16,
+        close: bool,
+        enable_ipv6: bool,
+        ipv6_egress: impl FnOnce() -> bool,
     ) -> Result<Self, StartError> {
         let token = session_token();
         let mut session = Self {
             relay: None,
-            relay_path: relay.to_owned(),
             relay_port: port,
+            ip_mode: SessionIpMode::Ipv4Only,
             recovery: None,
             close_on_loss: close,
             socket: format!("localabstract:android_usb_tray_{token}"),
             token,
-            destination: format!("tcp:{port}"),
             mapping_may_exist: false,
             vpn_may_exist: false,
             last_state: None,
             state_since: Instant::now(),
             ever_connected: false,
         };
-        if let Err(error) = session.start_resources(&mut adb, apk) {
+        if let Err(error) = session.start_resources(&mut adb, apk, enable_ipv6, ipv6_egress) {
             let mut message = error.message;
             let pending_cleanup = match session.stop(&mut adb, true) {
                 Ok(()) => None,
@@ -141,18 +167,24 @@ impl Reverse {
         &mut self,
         mut adb: impl FnMut(&[&str]) -> AdbResult,
         apk: &Path,
+        enable_ipv6: bool,
+        ipv6_egress: impl FnOnce() -> bool,
     ) -> Result<(), ReverseError> {
-        self.start_relay()?;
+        if !enable_ipv6 {
+            self.start_relay(false)?;
+        }
         ensure_client(&mut adb, apk)?;
+        if enable_ipv6 {
+            self.ip_mode = select_ipv6_mode(&mut adb, ipv6_egress);
+            self.start_relay(true)?;
+        }
         self.mapping_may_exist = true;
-        adb(&["reverse", "--no-rebind", &self.socket, &self.destination])
+        let destination = format!("tcp:{}", self.relay_port);
+        adb(&["reverse", "--no-rebind", &self.socket, &destination])
             .map_err(|err| format!("Cannot create ADB reverse mapping: {err}"))?;
 
         self.vpn_may_exist = true;
-        let prepared = control(&mut adb, "prepare", &self.token, self.close_on_loss)?;
-        if prepared.state != "prepared" || prepared.close != self.close_on_loss {
-            return Err(format!("Android rejected the VPN policy: {}", prepared.state).into());
-        }
+        prepare_vpn(&mut adb, &self.token, self.close_on_loss, self.ip_mode)?;
         let start_output = adb(&[
             "shell",
             "am",
@@ -179,44 +211,34 @@ impl Reverse {
         Ok(())
     }
 
-    fn start_relay(&mut self) -> Result<(), String> {
+    pub(crate) fn ip_mode_status(&self) -> &'static str {
+        match self.ip_mode {
+            SessionIpMode::Ipv4Only => "IPv4",
+            SessionIpMode::Ipv4Fallback(reason) => reason,
+            SessionIpMode::DualStack => "IPv4 + IPv6",
+        }
+    }
+
+    fn start_relay(&mut self, allow_startup_fallback: bool) -> Result<(), String> {
         let port = self.relay_port;
-        let port_check = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .map_err(|err| format!("Cannot use relay port {port}: {err}"))?;
-        drop(port_check);
-        let mut process = ManagedChild::spawn(
-            quiet_command(&self.relay_path)
-                .args(["relay", "-p", &port.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )
-        .map_err(|err| {
-            format!(
-                "Cannot start gnirehtet relay at {}: {err}",
-                self.relay_path.display()
-            )
-        })?;
-        let stdout = process.take_stdout();
-        self.relay = Some(process);
-        let stdout = stdout.ok_or("Cannot read gnirehtet relay readiness")?;
-        let (ready_sender, ready) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("gnirehtet-relay-output".into())
-            .spawn(move || {
-                let mut ready_sender = Some(ready_sender);
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if line.trim_end().ends_with("Relay server started")
-                        && let Some(ready_sender) = ready_sender.take()
-                    {
-                        let _ = ready_sender.send(());
-                    }
-                }
-            })
-            .map_err(|err| format!("Cannot observe gnirehtet relay: {err}"))?;
-        ready
-            .recv_timeout(RELAY_READY_TIMEOUT)
-            .map_err(|err| format!("Gnirehtet relay failed to listen on port {port} ({err})"))
+        let config = RelayConfig::new(port).with_ip_mode(self.ip_mode.relay_mode());
+        let result = match start_relay(config) {
+            Err(error)
+                if allow_startup_fallback
+                    && self.ip_mode == SessionIpMode::DualStack
+                    && error.kind() == io::ErrorKind::Unsupported =>
+            {
+                self.ip_mode =
+                    SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 sockets unavailable)");
+                start_relay(RelayConfig::new(port))
+            }
+            result => result,
+        };
+        let relay = result
+            .map_err(|error| format!("Cannot start gnirehtet relay on port {port}: {error}"))?;
+        self.relay_port = relay.local_addr().port();
+        self.relay = Some(relay);
+        Ok(())
     }
 
     pub(crate) fn poll(
@@ -224,7 +246,7 @@ impl Reverse {
         mut adb: impl FnMut(&[&str]) -> AdbResult,
         online: bool,
     ) -> Result<ReverseStatus, ReverseError> {
-        self.observe_relay()?;
+        self.observe_relay();
         if !online {
             return Ok(ReverseStatus::WaitingForAdb);
         }
@@ -272,13 +294,12 @@ impl Reverse {
         Ok(status)
     }
 
-    fn observe_relay(&mut self) -> Result<(), ReverseError> {
-        if let Some(relay) = self.relay.as_mut()
-            && let Some(status) = relay
-                .try_wait()
-                .map_err(|err| format!("Cannot read gnirehtet relay status: {err}"))?
-        {
-            self.relay = None;
+    fn observe_relay(&mut self) {
+        if let Some(relay) = self.relay.take_if(|relay| relay.is_finished()) {
+            let reason = match relay.wait() {
+                Ok(()) => "Relay exited unexpectedly".into(),
+                Err(error) => format!("Relay exited: {error}"),
+            };
             let now = Instant::now();
             let recovery = self.recovery.get_or_insert_with(|| RelayRecovery {
                 since: now,
@@ -286,10 +307,9 @@ impl Reverse {
                 retry: Backoff::default(),
             });
             recovery.since = now;
-            recovery.reason = format!("Relay exited ({status})");
+            recovery.reason = reason;
             recovery.retry.fail(now);
         }
-        Ok(())
     }
 
     fn recover_relay(&mut self) -> Result<String, ReverseError> {
@@ -312,7 +332,7 @@ impl Reverse {
         }
         let reason = recovery.reason.clone();
         if recovery.retry.ready(Instant::now()) {
-            match self.start_relay() {
+            match self.start_relay(false) {
                 Ok(()) => return Ok("Relay restarted; waiting for the Android tunnel".into()),
                 Err(error) => {
                     self.stop_relay()?;
@@ -377,7 +397,8 @@ impl Reverse {
         }
         if self.mapping_may_exist {
             if online {
-                match remove_mapping(&mut adb, &self.socket, &self.destination) {
+                let destination = format!("tcp:{}", self.relay_port);
+                match remove_mapping(&mut adb, &self.socket, &destination) {
                     Ok(()) => self.mapping_may_exist = false,
                     Err(err) => errors.push(err),
                 }
@@ -396,13 +417,63 @@ impl Reverse {
     }
 
     fn stop_relay(&mut self) -> Result<(), String> {
-        if let Some(relay) = self.relay.as_mut() {
-            relay
-                .stop()
-                .map_err(|err| format!("Could not stop gnirehtet relay: {err}"))?;
-            self.relay = None;
-        }
+        let Some(relay) = self.relay.as_ref() else {
+            return Ok(());
+        };
+        relay
+            .request_stop()
+            .map_err(|error| format!("Could not stop gnirehtet relay: {error}"))?;
+        self.relay
+            .take()
+            .expect("relay handle was present")
+            .wait()
+            .map_err(|error| format!("Gnirehtet relay exited with an error: {error}"))
+    }
+}
+
+fn select_ipv6_mode(
+    mut adb: impl FnMut(&[&str]) -> AdbResult,
+    ipv6_egress: impl FnOnce() -> bool,
+) -> SessionIpMode {
+    if !control(&mut adb, "capabilities", "0", false)
+        .is_ok_and(|ack| ack.state == "ipv6" && !ack.close)
+    {
+        return SessionIpMode::Ipv4Fallback(
+            "IPv4 fallback (Android APK did not confirm IPv6 support)",
+        );
+    }
+    if !ipv6_egress() {
+        return SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 TCP probe failed)");
+    }
+    SessionIpMode::DualStack
+}
+
+fn host_has_ipv6_egress() -> bool {
+    HOST_IPV6_PROBE_ADDRESSES.into_iter().any(|address| {
+        let endpoint = SocketAddrV6::new(address, 443, 0, 0).into();
+        TcpStream::connect_timeout(&endpoint, HOST_IPV6_PROBE_TIMEOUT).is_ok()
+    })
+}
+
+fn prepare_vpn(
+    adb: impl FnMut(&[&str]) -> AdbResult,
+    token: &str,
+    close: bool,
+    mode: SessionIpMode,
+) -> Result<(), ReverseError> {
+    let (state, extras): (&str, &[&str]) = match mode {
+        SessionIpMode::DualStack => ("prepared_ipv6", &["--ez", "ipv6", "true"]),
+        SessionIpMode::Ipv4Only | SessionIpMode::Ipv4Fallback(_) => ("prepared", &[]),
+    };
+    let result = control_with_extras(adb, "prepare", token, close, extras)?;
+    if result.state == state && result.close == close {
         Ok(())
+    } else {
+        Err(format!(
+            "Android did not confirm {state} and the requested VPN policy ({})",
+            result.state
+        )
+        .into())
     }
 }
 
@@ -490,12 +561,22 @@ struct Acknowledgement {
 }
 
 fn control(
-    mut adb: impl FnMut(&[&str]) -> AdbResult,
+    adb: impl FnMut(&[&str]) -> AdbResult,
     operation: &str,
     token: &str,
     close: bool,
 ) -> Result<Acknowledgement, String> {
-    let output = adb(&[
+    control_with_extras(adb, operation, token, close, &[])
+}
+
+fn control_with_extras(
+    mut adb: impl FnMut(&[&str]) -> AdbResult,
+    operation: &str,
+    token: &str,
+    close: bool,
+    extras: &[&str],
+) -> Result<Acknowledgement, String> {
+    let mut args = vec![
         "shell",
         "am",
         "broadcast",
@@ -517,8 +598,9 @@ fn control(
         "--ez",
         "close",
         if close { "true" } else { "false" },
-    ])
-    .map_err(|err| format!("Android VPN {operation} failed: {err}"))?;
+    ];
+    args.extend_from_slice(extras);
+    let output = adb(&args).map_err(|err| format!("Android VPN {operation} failed: {err}"))?;
     parse_ack(&output, token).ok_or_else(|| {
         format!("Android VPN {operation} returned no matching acknowledgement ({output})")
     })
@@ -549,6 +631,8 @@ fn parse_ack(output: &str, token: &str) -> Option<Acknowledgement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{self, Read};
+    use std::net::{Ipv4Addr, TcpListener};
 
     #[test]
     fn occupied_relay_port_does_not_contact_android() {
@@ -556,15 +640,146 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let Err(error) = Reverse::start(
             |_| panic!("ADB must stay idle until the relay owns its port"),
-            Path::new("unused-relay"),
             Path::new("unused-apk"),
             port,
             true,
+            false,
         ) else {
             panic!("an occupied relay port must prevent reverse sharing");
         };
         assert!(error.message.contains(&format!("port {port}")));
         assert!(error.pending_cleanup.is_none());
+    }
+
+    #[test]
+    fn maps_the_ready_embedded_relay_and_releases_its_port_on_disconnect() {
+        let mut tunnel = None;
+        let mut mapped_port = None;
+        let mut session = Reverse::start_with_probe(
+            |args| match args {
+                ["shell", "am", "broadcast", ..] if args.contains(&"hello") => {
+                    Ok("Broadcast completed: result=-1, data=\"usb-tray-v1|0|protocol1|0\"".into())
+                }
+                ["reverse", "--no-rebind", _, destination] => {
+                    let port = destination
+                        .strip_prefix("tcp:")
+                        .unwrap()
+                        .parse::<u16>()
+                        .unwrap();
+                    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut client_id = [0xff; 4];
+                    stream.read_exact(&mut client_id).unwrap();
+                    assert_eq!(client_id, [0; 4]);
+                    tunnel = Some(stream);
+                    mapped_port = Some(port);
+                    Ok(String::new())
+                }
+                ["shell", "am", "broadcast", ..] if args.contains(&"prepare") => {
+                    assert!(!args.contains(&"ipv6"));
+                    let token = args
+                        .windows(3)
+                        .find_map(|part| match part {
+                            ["--es", "token", token] => Some(*token),
+                            _ => None,
+                        })
+                        .unwrap();
+                    Ok(format!(
+                        "Broadcast completed: result=-1, data=\"usb-tray-v1|{token}|prepared|1\""
+                    ))
+                }
+                ["shell", "am", "start", ..] => Ok("Starting: Intent".into()),
+                _ => panic!("unexpected ADB operation {args:?}"),
+            },
+            Path::new("unused-apk"),
+            0,
+            true,
+            false,
+            || panic!("IPv4 mode must not probe public IPv6"),
+        )
+        .unwrap_or_else(|error| panic!("{}", error.message));
+
+        assert_eq!(session.ip_mode_status(), "IPv4");
+        session
+            .stop(|_| panic!("device is offline"), false)
+            .unwrap();
+        match tunnel.unwrap().read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => panic!("relay did not close the tunnel {result:?}"),
+        }
+        let replacement = start_relay(RelayConfig::new(mapped_port.unwrap())).unwrap();
+        replacement.request_stop().unwrap();
+        replacement.wait().unwrap();
+    }
+
+    #[test]
+    fn legacy_apk_skips_ipv6_probe() {
+        let mode = select_ipv6_mode(
+            |args| {
+                assert!(args.contains(&"capabilities"));
+                Ok("Broadcast completed: result=0".into())
+            },
+            || panic!("legacy APK must not trigger a public IPv6 probe"),
+        );
+        assert_eq!(
+            mode,
+            SessionIpMode::Ipv4Fallback("IPv4 fallback (Android APK did not confirm IPv6 support)")
+        );
+    }
+
+    #[test]
+    fn ipv6_capable_apk_still_requires_host_egress() {
+        let capability = |args: &[&str]| {
+            assert!(args.contains(&"capabilities"));
+            assert!(!args.contains(&"ipv6"));
+            Ok("Broadcast completed: result=-1, data=\"usb-tray-v1|0|ipv6|0\"".into())
+        };
+        assert_eq!(
+            select_ipv6_mode(capability, || false),
+            SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 TCP probe failed)")
+        );
+        assert_eq!(
+            select_ipv6_mode(capability, || true),
+            SessionIpMode::DualStack
+        );
+    }
+
+    #[test]
+    fn dual_stack_prepare_requires_explicit_ipv6_acknowledgement() {
+        let prepare = |state| {
+            move |args: &[&str]| {
+                assert!(args.contains(&"prepare"));
+                assert!(args.ends_with(&["--ez", "ipv6", "true"]));
+                Ok(format!(
+                    "Broadcast completed: result=-1, data=\"usb-tray-v1|session|{state}|1\""
+                ))
+            }
+        };
+        assert!(
+            prepare_vpn(
+                prepare("prepared"),
+                "session",
+                true,
+                SessionIpMode::DualStack
+            )
+            .is_err()
+        );
+        assert!(
+            prepare_vpn(
+                prepare("prepared_ipv6"),
+                "session",
+                true,
+                SessionIpMode::DualStack
+            )
+            .is_ok()
+        );
     }
 
     #[test]

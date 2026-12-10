@@ -30,6 +30,18 @@
 - 测试用独立临时配置，避免重复启动已有的 scrcpy，本轮集中验证反向共享与会话清理。改版 relay 通过外置 CLI 执行，IPv6 与进程内嵌入另行验收。
 - APK 源码已迁至 gnirehtet-dualstack。GitHub Actions 构建、验证并上传了调试签名的 APK，下载可校验。本机验收沿用此前已授权的 APK。 [APK 构建记录](https://github.com/ghostroller/gnirehtet-dualstack/actions/runs/48462041723)
 
+### 内嵌 relay 的 IPv4 实拔实插
+
+- AUT 通过 Cargo 固定公开 fork 的 Rust relay 提交。手机通过旧版已授权 APK 访问了电脑的 IPv4 HTTP 测试页和公网 IPv4 HTTPS 地址。Windows 的 31416 监听和上述公网连接均归属 AUT 进程。 [relay 提交](https://github.com/ghostroller/gnirehtet-dualstack/commit/bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7)
+- 关闭 VPN 策略下，用户拔线时看到 VPN 标志消失，Windows 的监听同时释放。重插后 ADB transport 13 切换为 14，同一 AUT 进程重新监听，手机浏览器发出的新 IPv4 HTTP 请求到达测试页。
+
+### 双栈 APK、IPv6 转发和回退
+
+- 保持原包名和测试签名，在同一台 Redmi 上通过 ADB 升级至 APK 版本 2。旧 VPN 授权沿用，能力握手返回 `usb-tray-v1|0|ipv6|0`。Actions 通过了 JVM 分帧测试并上传 APK。 [APK 构建记录](https://github.com/ghostroller/gnirehtet-dualstack/actions/runs/48467795206)
+- 电脑没有公网 IPv6 默认路由。AUT 配置 `enable_ipv6 = true` 时记录了宿主 IPv6 TCP 探测失败，自动用 IPv4 建立共享。通过手机浏览器复验了 IPv4 HTTP，手机 VPN 没有添加 IPv6 地址。
+- 在独立的双栈测试 relay 上，真机 APK 确认 `prepared_ipv6` 并完成 USB 隧道握手。手机 TUN 获得 `fd00::2/128` 及 IPv4、IPv6 默认路由。此会话的 IPv4 HTTP 通过，停止 relay 后手机关闭 VPN 并移除 TUN 地址。
+- Windows Rust 测试覆盖 IPv6 TCP/UDP 转发。另一项测试通过真实 USB 的临时 ADB reverse 映射发送合成 IPv6 UDP 帧，Windows IPv6 回环返回了相同载荷，回复校验和通过。公网 IPv6 端到端验收仍需具备公网 IPv6 出口的电脑。
+
 ### ADB 安装对照
 
 - 官方 Windows Rust CLI 执行 `gnirehtet install <serial>` 返回 `Success`，手机已存在的官方 2.5.1 同版本完成覆盖，包更新时间刷新。上游安装命令为 `adb -s <serial> install -r <apk>`。 [gnirehtet v2.5.1 安装实现](https://github.com/Genymobile/gnirehtet/blob/v2.5.1/relay-rust/src/main.rs#L470-L500)
@@ -51,4 +63,4 @@ cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 ```
 
-首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。
+首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。 内嵌 relay 后通过 18 项测试，接入双栈 APK 协议后通过 21 项测试。

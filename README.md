@@ -8,6 +8,8 @@ Android USB Tray 在已授权的 Android 手机通过 USB 接入时启动 scrcpy
 2. 在手机启用 USB 调试，插线并允许本机调试。运行 `cargo run -- --scan` 查看连接类型、授权状态和 ADB transport。
 3. 运行 `cargo run` 启动 Windows 托盘。使用 `cargo run -- --monitor` 可在终端查看状态，按 Ctrl+C 收尾退出。
 
+首次构建时 Cargo 通过 SSH 拉取固定版本的 Rust relay，需要可用的 GitHub SSH 凭据。
+
 Windows 首次启动在 `%LOCALAPPDATA%\AndroidUSBTray\config.toml` 生成配置，日志写到同目录的 `android-usb-tray.log`。发布构建使用 `cargo build --release`，可直接启动 `target\release\android-usb-tray.exe`。
 
 默认自动投屏、关闭自动共享、关闭登录自启，并设置已建立的隧道失联后关闭手机 VPN。只接入一台 USB 设备时可自动选中。多台设备接入时在托盘选择序列号。手动停止投屏或共享只对本次接入生效。
@@ -22,6 +24,7 @@ auto_mirror = true
 auto_share = false
 sharing_mode = "off" # off、computer_to_phone 或 phone_to_computer
 close_vpn_on_disconnect = true
+enable_ipv6 = false
 poll_interval_ms = 1000
 disconnect_grace_ms = 2500
 ```
@@ -34,12 +37,17 @@ disconnect_grace_ms = 2500
 
 ### 使用电脑网络
 
-1. 解压官方 gnirehtet 的 Windows Rust 版本，在配置中设置 `relay_path`，或将 `gnirehtet.exe` 加入 PATH。 [gnirehtet v2.5.1](https://github.com/Genymobile/gnirehtet/releases/tag/v2.5.1)
-2. 从 [gnirehtet-dualstack 的 GitHub Actions](https://github.com/ghostroller/gnirehtet-dualstack/actions/workflows/android-usb-tray-vpn.yml) 打开成功的构建，在 **Artifacts** 中下载并解压 `android-usb-tray-vpn-debug`。APK 源码与自定义签名构建方式见[客户端构建说明](https://github.com/ghostroller/gnirehtet-dualstack/tree/master/android-usb-tray-vpn)。
-3. 将 `android-usb-tray-vpn.apk` 放到配置文件旁，或设置 `apk_path` 指向该文件。Actions 的调试产物每次使用临时签名。已安装 APK 的覆盖升级要求沿用原有签名。
-4. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
+gnirehtet Rust relay 随桌面程序构建，在同一进程内按需启动，默认使用 IPv4 TCP/UDP 转发。旧配置中的 `relay_path` 会被忽略。 [relay 源码](https://github.com/ghostroller/gnirehtet-dualstack/tree/bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7/relay-rust)
+
+1. 从 [gnirehtet-dualstack 的 GitHub Actions](https://github.com/ghostroller/gnirehtet-dualstack/actions/workflows/android-usb-tray-vpn.yml) 打开成功的构建，在 **Artifacts** 中下载并解压 `android-usb-tray-vpn-debug`。APK 源码与自定义签名构建方式见[客户端构建说明](https://github.com/ghostroller/gnirehtet-dualstack/tree/master/android-usb-tray-vpn)。
+2. 将 `android-usb-tray-vpn.apk` 放到配置文件旁，或设置 `apk_path` 指向该文件。Actions 的调试产物每次使用临时签名。已安装 APK 的覆盖升级要求沿用原有签名。
+3. 连接手机，选择 **Use computer Internet**。应用会通过 ADB 安装客户端，首次安装和启动时按手机提示确认安装和 VPN 授权。
 
 默认 relay 端口为 `31416`，可通过 `relay_port` 调整。托盘会在 VPN 授权及隧道握手后显示连接成功，在手机在线时可修改断线策略并等待 APK 确认。
+
+将配置改为 `enable_ipv6 = true` 并重启托盘，可为「使用电脑网络」启用双栈。每次新建会话时，应用先确认 APK 支持 IPv6，再尝试从电脑经 IPv6 连接 Cloudflare 和 Google 的公开端点的 TCP 443 端口。任一连接成功即可继续协商 IPv6，每个端点最多等待 750 毫秒。探测只尝试 TCP 连接。[Cloudflare 端点](https://developers.cloudflare.com/1.1.1.1/infrastructure/network-operators/) · [Google 端点](https://developers.google.com/speed/public-dns/docs/using)
+
+旧版 APK、探测失败或电脑 IPv6 套接字不可用时，新会话使用 IPv4，并在托盘和日志显示原因。双栈会话需要 APK 明确确认相应 VPN 设置。单次会话的 relay 重启沿用选定模式，重新插拔后重新判断。双栈转发覆盖普通的单播 TCP/UDP，探测结果用于判断电脑的 IPv6 TCP 上游。
 
 ### 使用手机网络
 
