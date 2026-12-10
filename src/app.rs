@@ -5,16 +5,21 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const SCREEN_GUARD_TICK: Duration = Duration::from_secs(1);
+const SCREEN_GUARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
+
 use crate::adb::{Adb, Device, State};
 use crate::config::{Config, SharingMode, resolve_tool};
 use crate::desktop::{TrayAction, TrayState};
 use crate::network::Sharing;
+use crate::screen_guard::ScreenGuard;
 use crate::session::{Backoff, Connection, Link, Mirror, USB_SWITCH_GRACE};
 
 struct Session {
     number: u64,
     connection: Connection,
     mirror: Mirror,
+    screen_guard: ScreenGuard,
     sharing: Sharing,
 }
 
@@ -36,7 +41,12 @@ pub fn run(mut app: App, actions: mpsc::Receiver<TrayAction>, view: Arc<Mutex<Tr
         if let Ok(mut display) = view.lock() {
             runtime.publish(&app.config, &mut display);
         }
-        match actions.recv_timeout(interval) {
+        let wait = if app.config.dark_screen_while_mirroring || runtime.has_screen_guards() {
+            interval.min(SCREEN_GUARD_TICK)
+        } else {
+            interval
+        };
+        match actions.recv_timeout(wait) {
             Ok(TrayAction::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(action) => {
                 runtime.action(&mut app, action);
@@ -61,6 +71,7 @@ struct Runtime {
     last_report: String,
     recent_result: Option<String>,
     retained_vpns: HashMap<String, Option<String>>,
+    retired_screen_guards: HashMap<String, ScreenGuard>,
 }
 
 impl Runtime {
@@ -70,6 +81,7 @@ impl Runtime {
                 Ok(devices) => {
                     self.adb_retry.reset();
                     self.devices = devices;
+                    self.poll_retired_screen_guards(&app.adb);
                     self.reconcile(app);
                 }
                 Err(error) => {
@@ -82,15 +94,18 @@ impl Runtime {
                         session.connection.invalidate_observation();
                     }
                     self.poll_mirror(app, false);
+                    self.poll_screen_guard(app, false, false);
                 }
             }
         } else {
             self.poll_mirror(app, false);
+            self.poll_screen_guard(app, false, false);
         }
         let report = format!(
-            "{} | Mirroring: {} | Sharing: {}",
+            "{} | Mirroring: {} | Phone display: {} | Sharing: {}",
             self.device_status,
             self.mirror_status(),
+            self.screen_status(),
             self.sharing_status()
         );
         if self.last_report != report {
@@ -107,6 +122,7 @@ impl Runtime {
             let link = session.connection.observe(&self.devices, now, grace);
             let serial = session.connection.device.serial.clone();
             if link == Link::Ended {
+                retire_screen_guard(session, &mut self.retired_screen_guards);
                 if let Err(error) = session.mirror.stop() {
                     self.device_status = format!("Old mirroring process cleanup pending: {error}");
                     return;
@@ -145,6 +161,7 @@ impl Runtime {
                     .is_some_and(|wanted| *wanted != serial);
                 if changing_target {
                     session.mirror.wanted = false;
+                    session.screen_guard.retire();
                     session.sharing.retire();
                 }
                 let online = link == Link::Online;
@@ -161,6 +178,8 @@ impl Runtime {
                     self.retained_vpns.remove(&serial);
                 }
                 if changing_target && session.sharing.is_off() && session.mirror.stop().is_ok() {
+                    tick_screen_guard(session, app, online, false);
+                    retire_screen_guard(session, &mut self.retired_screen_guards);
                     app.report(&format!(
                         "USB session #{} ended after target selection changed",
                         session.number
@@ -181,6 +200,7 @@ impl Runtime {
                     self.device_status =
                         format!("{} · {status}", session.connection.device.label());
                     self.poll_mirror(app, mirror_ready);
+                    self.poll_screen_guard(app, online, mirror_ready);
                     return;
                 }
             }
@@ -212,9 +232,14 @@ impl Runtime {
             number: self.serial_counter,
             connection: Connection::new(device.clone()),
             mirror: Mirror::new(app.config.auto_mirror),
+            screen_guard: self
+                .retired_screen_guards
+                .remove(&device.serial)
+                .unwrap_or_default(),
             sharing: Sharing::new(wanted),
         });
         self.poll_mirror(app, true);
+        self.poll_screen_guard(app, true, true);
     }
 
     fn poll_mirror(&mut self, app: &App, online: bool) {
@@ -226,6 +251,31 @@ impl Runtime {
         }
     }
 
+    fn has_screen_guards(&self) -> bool {
+        !self.retired_screen_guards.is_empty()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.screen_guard.active())
+    }
+
+    fn poll_screen_guard(&mut self, app: &App, online: bool, mirror_ready: bool) {
+        if let Some(session) = &mut self.session {
+            tick_screen_guard(session, app, online, mirror_ready);
+        }
+    }
+
+    fn poll_retired_screen_guards(&mut self, adb: &Adb) {
+        self.retired_screen_guards.retain(|serial, guard| {
+            if let Ok(device) = select(&self.devices, Some(serial))
+                && device.state == State::Online
+            {
+                guard.poll(Instant::now(), |args| screen_adb(adb, device, args));
+            }
+            guard.active()
+        });
+    }
+
     fn action(&mut self, app: &mut App, action: TrayAction) {
         let mut next = app.config.clone();
         let save = match &action {
@@ -235,6 +285,10 @@ impl Runtime {
             }
             TrayAction::SetAutoMirror(value) => {
                 next.auto_mirror = *value;
+                true
+            }
+            TrayAction::SetDarkScreenWhileMirroring(value) => {
+                next.dark_screen_while_mirroring = *value;
                 true
             }
             TrayAction::SetAutoShare(value) => {
@@ -277,6 +331,12 @@ impl Runtime {
             TrayAction::StopMirroring => "Requested scrcpy stop for this connection".into(),
             TrayAction::SetAutoMirror(true) => "Enabled automatic mirroring on connection".into(),
             TrayAction::SetAutoMirror(false) => "Disabled automatic mirroring on connection".into(),
+            TrayAction::SetDarkScreenWhileMirroring(true) => {
+                "Enabled dark phone screen during mirroring".into()
+            }
+            TrayAction::SetDarkScreenWhileMirroring(false) => {
+                "Requested restoration of the phone screen".into()
+            }
             TrayAction::SetAutoShare(true) => "Enabled automatic sharing on connection".into(),
             TrayAction::SetAutoShare(false) => "Disabled automatic sharing on connection".into(),
             TrayAction::SetSharing(mode) => format!("Sharing direction saved · {}", mode.label()),
@@ -298,6 +358,12 @@ impl Runtime {
             .map_or("Off", |session| session.mirror.status())
     }
 
+    fn screen_status(&self) -> &str {
+        self.session
+            .as_ref()
+            .map_or("Off", |session| session.screen_guard.status())
+    }
+
     fn sharing_status(&self) -> &str {
         self.session
             .as_ref()
@@ -307,6 +373,7 @@ impl Runtime {
     fn publish(&self, config: &Config, tray: &mut TrayState) {
         self.device_status.clone_into(&mut tray.device_status);
         self.mirror_status().clone_into(&mut tray.mirror_status);
+        self.screen_status().clone_into(&mut tray.screen_status);
         self.sharing_status().clone_into(&mut tray.sharing_status);
         tray.recent_result.clone_from(&self.recent_result);
         tray.devices = self
@@ -322,6 +389,7 @@ impl Runtime {
             .collect();
         tray.selected_device.clone_from(&config.device_serial);
         tray.auto_mirror = config.auto_mirror;
+        tray.dark_screen_while_mirroring = config.dark_screen_while_mirroring;
         tray.auto_share = config.auto_share;
         tray.close_vpn_on_disconnect = config.close_vpn_on_disconnect;
         tray.sharing_mode = config.sharing_mode;
@@ -333,6 +401,29 @@ impl Runtime {
         };
         if let Err(error) = session.mirror.stop() {
             app.report(&format!("Could not release scrcpy during exit: {error}"));
+        }
+        if session.screen_guard.active() {
+            session.screen_guard.retire();
+            let serial = &session.connection.device.serial;
+            if let Ok(devices) = app.adb.devices()
+                && let Ok(device) = select(&devices, Some(serial))
+                && device.state == State::Online
+            {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while session.screen_guard.active() && Instant::now() < deadline {
+                    session
+                        .screen_guard
+                        .poll(Instant::now(), |args| screen_adb(&app.adb, device, args));
+                    if session.screen_guard.active() {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }
+            if session.screen_guard.active() {
+                app.report("Phone display restoration delegated to the Android screen guard");
+            } else {
+                app.report(session.screen_guard.status());
+            }
         }
         if session.sharing.is_off() {
             return;
@@ -372,6 +463,38 @@ impl Runtime {
                 "Could not release local sharing resources during exit: {error}"
             ));
         }
+    }
+}
+
+fn screen_adb(adb: &Adb, device: &Device, args: &[&str]) -> Result<String, String> {
+    if args.first() == Some(&"install") {
+        adb.target(device, args)
+    } else {
+        adb.target_with_timeout(device, args, SCREEN_GUARD_COMMAND_TIMEOUT)
+    }
+}
+
+fn tick_screen_guard(session: &mut Session, app: &App, online: bool, mirror_ready: bool) {
+    let device = &session.connection.device;
+    let mirror_since = (mirror_ready && app.config.dark_screen_while_mirroring)
+        .then(|| session.mirror.running_since())
+        .flatten();
+    session.screen_guard.tick(
+        Instant::now(),
+        online.then_some(device.id),
+        mirror_since,
+        &app.config_path.with_file_name(&app.config.apk_path),
+        |args| screen_adb(&app.adb, device, args),
+    );
+}
+
+fn retire_screen_guard(session: &mut Session, retired: &mut HashMap<String, ScreenGuard>) {
+    if session.screen_guard.active() {
+        session.screen_guard.retire();
+        retired.insert(
+            session.connection.device.serial.clone(),
+            std::mem::take(&mut session.screen_guard),
+        );
     }
 }
 

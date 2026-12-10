@@ -105,6 +105,11 @@ fn build(
     let menu = Menu::new()?;
     menu.status("Device", &state.device_status)?;
     menu.status("Mirroring", &state.mirror_status)?;
+    if state.dark_screen_while_mirroring
+        || (!state.screen_status.is_empty() && state.screen_status != "Off")
+    {
+        menu.status("Phone display", &state.screen_status)?;
+    }
     menu.status("Network", &state.sharing_status)?;
     if let Some(recent) = &state.recent_result {
         menu.status("Recent", recent)?;
@@ -178,6 +183,12 @@ fn build(
         "Mirror automatically",
         state.auto_mirror,
         TrayAction::SetAutoMirror(!state.auto_mirror),
+    )?;
+    menu.command(
+        &mut actions,
+        "Keep phone screen dark while mirroring",
+        state.dark_screen_while_mirroring,
+        TrayAction::SetDarkScreenWhileMirroring(!state.dark_screen_while_mirroring),
     )?;
     menu.command(
         &mut actions,

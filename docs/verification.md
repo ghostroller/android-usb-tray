@@ -57,6 +57,13 @@
 - 两次失败都伴随 HyperOS 安全中心的 `AdbInstallActivity` 因 `Unknown authority guard` 崩溃，安装验证随后超时。系统仍登记了提供该 authority 的小米组件 `com.miui.guardprovider`，机主用户的活动包状态为 `installed=false`。官方覆盖结果仅验证了已存在的官方 APK 更新路径。
 - 为机主用户恢复手机内已有的 GuardProvider 后，项目使用的 `adb -t <transport> install -r <apk>` 正常显示 HyperOS 安装确认窗口。用户在手机上确认后，流式首次安装返回 `Success`。`pm path` 查到定制包，客户端对有序 HELLO 广播确认 `usb-tray-v1|0|protocol1|0`。
 
+## 投屏暗屏与拔线恢复
+
+- 此前电脑上的 `--turn-screen-off` 来自旧版 `easy-scrcpy-rs` 守护程序。当时 AUT 启动 scrcpy 只指定设备。新实现由 AUT 启动手机端助手，根据 USB 端口物理状态控制屏幕亮度。测试使用 Android 15 的 Redmi 和同调试签名升级的 0.1.1 APK。
+- 原型先验证了单独恢复物理面板电源、再验证了系统睡眠后唤醒。前者在本机未实际亮屏，后者会给 Android 机会锁屏。最终实现只控制物理屏亮度，并在拔线时续期仍处于交互状态的显示空闲计时。
+- AUT 集成测试沿用真实 Redmi、USB 连接和配套 APK。为保留用户已有的 scrcpy 进程，AUT 另用模拟投屏子进程验证启动和会话生命周期。AUT 确认手机进入暗屏。实际拔线后用户直接回到原界面，手机端从检测到拔线到报告亮度恢复用时约 118 毫秒，`mLastSleepTime` 未变化，锁屏状态为未显示。重插后 ADB transport 7 切换为 8，AUT 创建了新会话。
+- 保持 USB 连接时，明确停止助手和桌面停止续租两种场景均恢复了亮度。测试结束后已回收临时的桌面与手机助手。
+
 ## Windows 托盘和启动
 
 - Explorer 可见托盘图标。重复启动同一程序时只有原实例继续运行。模拟 Explorer 托盘重建消息后图标可查询，窗口关闭后图标和进程均已退出。
@@ -71,4 +78,4 @@ cargo test --offline --locked
 cargo clippy --offline --locked --all-targets -- -D warnings
 ```
 
-首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。 内嵌 relay 后通过 18 项测试，接入双栈 APK 协议后通过 21 项测试。
+首轮通过 15 项单元测试。完成 APK 迁移及 HyperOS 重连修复后，自动检查再次通过，共 16 项测试。 内嵌 relay 后通过 18 项测试，接入双栈 APK 协议后通过 21 项测试。 接入独立手机屏幕控制后通过 27 项桌面测试。

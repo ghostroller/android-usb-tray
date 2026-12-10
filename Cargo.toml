@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 ctrlc = "3"
+getrandom = "0.4"
 relaylib = { package = "gnirehtet", git = "ssh://git@github.com/ghostroller/gnirehtet-dualstack.git", rev = "bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7" }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

@@ -23,6 +23,7 @@ Windows 首次启动在 `%LOCALAPPDATA%\AndroidUSBTray\config.toml` 生成配置
 # adb_path = 'D:\Tools\android-platform-tools\adb.exe'
 # scrcpy_path = 'D:\Tools\scrcpy\scrcpy.exe'
 auto_mirror = true
+dark_screen_while_mirroring = false
 auto_share = false
 sharing_mode = "off" # off、computer_to_phone 或 phone_to_computer
 close_vpn_on_disconnect = true
@@ -32,6 +33,12 @@ disconnect_grace_ms = 2500
 ```
 
 设备识别读取 `adb track-devices --proto-text` 的连接类型。ADB 查询错误暂停自动动作并退避，ADB 暂时离线保留会话，连续观测到 USB transport 缺失后回收资源。若首次重见同一序列号时 transport 已更换，会建立新会话。应用发起的 USB 功能切换有独立的重枚举窗口。轮询仍可能错过两次快照之间发生且未改变 transport 的变化。 [ADB 设备状态协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/proto/adb_host.proto)
+
+## 投屏期间熄屏
+
+默认保持手机屏幕行为。需要熄灭手机物理屏幕并继续投屏时，可勾选托盘的 **Keep phone screen dark while mirroring**，或设置 `dark_screen_while_mirroring = true`。此功能需要 Android USB Tray VPN APK v0.1.1 或更新版本。缺少客户端时 AUT 会使用 `apk_path` 安装，已有旧版时请先升级。单独启用熄屏功能无需连接 VPN。
+
+手机端助手需要支持硬件亮度控制的物理屏幕。它在投屏时暂时调暗屏幕，并在停止投屏、取消该选项或拔掉 USB 时尝试恢复原亮度。此过程不会要求 Android 进入休眠或锁屏。恢复后仍遵循手机本身的屏幕与锁定状态。拔线时由手机独立检测 USB 状态，电脑意外退出时由助手超时恢复。托盘的 **Phone display** 状态和日志会显示助手的启动和恢复结果。
 
 ## 网络共享
 

@@ -6,6 +6,7 @@ mod config;
 mod desktop;
 mod network;
 mod process;
+mod screen_guard;
 mod session;
 
 use std::env;
@@ -113,6 +114,7 @@ fn start() -> Result<()> {
     let view = Arc::new(Mutex::new(TrayState {
         device_status: "Checking ADB".into(),
         auto_mirror: config.auto_mirror,
+        dark_screen_while_mirroring: config.dark_screen_while_mirroring,
         auto_share: config.auto_share,
         sharing_mode: config.sharing_mode,
         close_vpn_on_disconnect: config.close_vpn_on_disconnect,

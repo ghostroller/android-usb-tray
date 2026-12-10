@@ -39,6 +39,7 @@ pub struct Config {
     pub poll_interval_ms: u64,
     pub disconnect_grace_ms: u64,
     pub auto_mirror: bool,
+    pub dark_screen_while_mirroring: bool,
     pub auto_share: bool,
     pub sharing_mode: SharingMode,
     pub close_vpn_on_disconnect: bool,
@@ -57,6 +58,7 @@ impl Default for Config {
             poll_interval_ms: 1000,
             disconnect_grace_ms: 2500,
             auto_mirror: true,
+            dark_screen_while_mirroring: false,
             auto_share: false,
             sharing_mode: SharingMode::Off,
             close_vpn_on_disconnect: true,
@@ -143,6 +145,7 @@ mod tests {
         config.validate().unwrap();
         assert_eq!(config.relay_port, 45678);
         assert!(!config.enable_ipv6);
+        assert!(!config.dark_screen_while_mirroring);
         assert!(!toml::to_string(&config).unwrap().contains("relay_path"));
     }
 
@@ -153,6 +156,7 @@ mod tests {
         Config::default().save(&path).unwrap();
         let mut config = Config::load(&path).unwrap();
         config.auto_mirror = false;
+        config.dark_screen_while_mirroring = true;
         config.enable_ipv6 = true;
         config.device_serial = Some("phone".into());
         config.sharing_mode = SharingMode::PhoneToComputer;
@@ -160,6 +164,7 @@ mod tests {
 
         let saved = Config::load(&path).unwrap();
         assert!(!saved.auto_mirror);
+        assert!(saved.dark_screen_while_mirroring);
         assert!(saved.enable_ipv6);
         assert_eq!(saved.device_serial.as_deref(), Some("phone"));
         assert_eq!(saved.sharing_mode, SharingMode::PhoneToComputer);

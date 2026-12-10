@@ -1,3 +1,4 @@
+use crate::adb::{COMPANION_PACKAGE as PACKAGE, install_companion};
 use crate::session::Backoff;
 use relaylib::{IpMode, RelayConfig, RelayHandle, start_relay};
 use std::fmt;
@@ -7,7 +8,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const PACKAGE: &str = "io.github.ghostroller.androidusbtray.vpn";
 const RECEIVER: &str = "io.github.ghostroller.androidusbtray.vpn/.ControlReceiver";
 const ACTIVITY: &str = "io.github.ghostroller.androidusbtray.vpn/.ConsentActivity";
 const CONTROL_ACTION: &str = "io.github.ghostroller.androidusbtray.vpn.CONTROL";
@@ -517,14 +517,7 @@ fn ensure_client(
             )
         })?;
     } else {
-        let path = apk.to_str().filter(|_| apk.is_file()).ok_or_else(|| {
-            ReverseError::user_retry(format!(
-                "Download the Android USB Tray VPN APK and configure its path ({})",
-                apk.display()
-            ))
-        })?;
-        adb(&["install", "-r", path])
-            .map_err(|err| ReverseError::user_retry(format!("Cannot install VPN APK: {err}")))?;
+        install_companion(&mut adb, apk).map_err(ReverseError::user_retry)?;
     }
     let response = control(&mut adb, "hello", "0", false)?;
     if response.state == "protocol1" {

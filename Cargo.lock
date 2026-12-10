@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ctrlc",
+ "getrandom 0.4.4",
  "gnirehtet",
  "libc",
  "serde",

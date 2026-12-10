@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::process;
 
+pub const COMPANION_PACKAGE: &str = "io.github.ghostroller.androidusbtray.vpn";
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum State {
     Online,
@@ -57,16 +59,39 @@ impl Adb {
     }
 
     pub fn target(&self, device: &Device, args: &[&str]) -> Result<String, String> {
-        let id = device.id.to_string();
-        let mut command = vec!["-t", &id];
-        command.extend_from_slice(args);
         let timeout = if args.first() == Some(&"install") {
             Duration::from_secs(45)
         } else {
             Duration::from_secs(5)
         };
+        self.target_with_timeout(device, args, timeout)
+    }
+
+    pub fn target_with_timeout(
+        &self,
+        device: &Device,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<String, String> {
+        let id = device.id.to_string();
+        let mut command = vec!["-t", &id];
+        command.extend_from_slice(args);
         process::run(&self.0, &command, timeout).map_err(|error| format!("{error:#}"))
     }
+}
+
+pub fn install_companion(
+    mut adb: impl FnMut(&[&str]) -> Result<String, String>,
+    apk: &Path,
+) -> Result<(), String> {
+    let path = apk.to_str().filter(|_| apk.is_file()).ok_or_else(|| {
+        format!(
+            "Download the Android USB Tray VPN APK and configure its path ({})",
+            apk.display()
+        )
+    })?;
+    adb(&["install", "-r", path]).map_err(|error| format!("Cannot install VPN APK: {error}"))?;
+    Ok(())
 }
 
 fn read_devices(path: &Path) -> Result<Vec<Device>> {

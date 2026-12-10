@@ -142,6 +142,13 @@ impl Mirror {
         &self.status
     }
 
+    pub fn running_since(&self) -> Option<Instant> {
+        if !self.wanted || self.restart {
+            return None;
+        }
+        self.child.as_ref().map(|(_, since)| *since)
+    }
+
     pub fn tick(
         &mut self,
         device: Option<&Device>,
