@@ -35,6 +35,18 @@ public static class TrayWindow
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
+
+    public static bool IsPerMonitorV2()
+    {
+        var window = FindWindow("AndroidUsbTray.NotificationWindow", null);
+        return AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window), new IntPtr(-4));
+    }
+
     public static int ProcessId()
     {
         GetWindowThreadProcessId(FindWindow("AndroidUsbTray.NotificationWindow", null), out int processId);
@@ -74,7 +86,12 @@ function Wait-ForTrayWindow([Diagnostics.Process] $Process) {
     $deadline = [DateTime]::UtcNow.AddSeconds(8)
     do {
         if ($Process.HasExited) { throw 'The installed tray process exited before its window appeared.' }
-        if ([TrayWindow]::ProcessId() -eq $Process.Id) { return }
+        if ([TrayWindow]::ProcessId() -eq $Process.Id) {
+            if ([Environment]::OSVersion.Version.Build -ge 15063 -and ![TrayWindow]::IsPerMonitorV2()) {
+                throw 'The installed tray window is missing Per-Monitor V2 DPI awareness.'
+            }
+            return
+        }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'The installed tray window did not appear.'
