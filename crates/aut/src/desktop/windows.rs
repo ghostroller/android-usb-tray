@@ -21,6 +21,8 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 use windows_sys::core::w;
 
+use crate::i18n::{Locale, Message};
+
 use super::{TrayAction, TrayState};
 
 const CLASS: *const u16 = w!("AndroidUsbTray.NotificationWindow");
@@ -71,8 +73,12 @@ pub fn attach_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
-pub fn show_error(message: &str) {
-    message_box(null_mut(), message);
+pub fn show_error(locale: Locale, message: &str) {
+    message_box(
+        null_mut(),
+        locale,
+        &Message::StartupError.with(message).localized(locale),
+    );
 }
 
 pub fn run_tray(
@@ -206,7 +212,7 @@ impl TrayWindow<'_> {
         } else if remaining == 1 {
             self.cancel_icon_retry(hwnd);
             return Err(io::Error::other(
-                "Windows notification area was unavailable",
+                Message::TrayUnavailable.localized(self.locale()),
             ));
         } else {
             self.icon_retries.set(remaining - 1);
@@ -224,11 +230,7 @@ impl TrayWindow<'_> {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
         data.uCallbackMessage = ICON_EVENT;
         data.hIcon = unsafe { wm::LoadIconW(null_mut(), wm::IDI_APPLICATION) };
-        let mut tip = [0; 128];
-        for (dest, source) in tip.iter_mut().zip("Android USB Tray".encode_utf16()) {
-            *dest = source;
-        }
-        data.szTip = tip;
+        data.szTip = tooltip(self.locale());
         // TaskbarCreated can arrive while an existing notification icon is live.
         if unsafe {
             Shell_NotifyIconW(NIM_ADD, &data) == 0 && Shell_NotifyIconW(NIM_MODIFY, &data) == 0
@@ -248,6 +250,14 @@ impl TrayWindow<'_> {
         }
     }
 
+    fn locale(&self) -> Locale {
+        self.state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .language
+            .locale()
+    }
+
     fn open_menu(&self, hwnd: HWND, position: Option<POINT>) {
         // TrackPopupMenu pumps messages. Avoid opening a second menu if the
         // same icon is clicked or another instance requests activation.
@@ -259,11 +269,27 @@ impl TrayWindow<'_> {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone();
-        let result = menu::show(hwnd, &state, self.config_path, position, &self.actions);
+        let locale = state.language.locale();
+        let mut icon = icon_data(hwnd);
+        icon.uFlags = NIF_TIP | NIF_SHOWTIP;
+        icon.szTip = tooltip(locale);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &icon) };
+        let result = menu::show(
+            hwnd,
+            &state,
+            locale,
+            self.config_path,
+            position,
+            &self.actions,
+        );
         self.menu_open.set(false);
         unsafe { Shell_NotifyIconW(NIM_SETFOCUS, &icon_data(hwnd)) };
         if let Err(err) = result {
-            message_box(hwnd, &err.to_string());
+            message_box(
+                hwnd,
+                locale,
+                &Message::MenuError.with(err).localized(locale),
+            );
         }
     }
 }
@@ -277,9 +303,32 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn message_box(hwnd: HWND, message: &str) {
+fn tooltip(locale: Locale) -> [u16; 128] {
+    let mut buffer = [0; 128];
+    for (slot, character) in buffer[..127]
+        .iter_mut()
+        .zip(Message::Product.localized(locale).encode_utf16())
+    {
+        *slot = character;
+    }
+    buffer
+}
+
+fn message_box(hwnd: HWND, locale: Locale, message: &str) {
     let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    unsafe { wm::MessageBoxW(hwnd, text.as_ptr(), TITLE, wm::MB_OK | wm::MB_ICONERROR) };
+    let title: Vec<u16> = Message::Product
+        .localized(locale)
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    unsafe {
+        wm::MessageBoxW(
+            hwnd,
+            text.as_ptr(),
+            title.as_ptr(),
+            wm::MB_OK | wm::MB_ICONERROR,
+        )
+    };
 }
 
 unsafe extern "system" fn window_proc(

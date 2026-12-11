@@ -1,9 +1,11 @@
 use std::path::PathBuf;
 
 use crate::config::SharingMode;
+use crate::i18n::{LanguagePreference, Text};
 
 #[derive(Debug)]
 pub enum TrayAction {
+    SetLanguage(LanguagePreference),
     SelectDevice(Option<String>),
     StartMirroring,
     StopMirroring,
@@ -18,12 +20,13 @@ pub enum TrayAction {
 
 #[derive(Clone, Default)]
 pub struct TrayState {
-    pub device_status: String,
-    pub mirror_status: String,
-    pub screen_status: String,
-    pub sharing_status: String,
-    pub recent_result: Option<String>,
-    pub devices: Vec<(String, String)>,
+    pub language: LanguagePreference,
+    pub device_status: Text,
+    pub mirror_status: Text,
+    pub screen_status: Text,
+    pub sharing_status: Text,
+    pub recent_result: Option<Text>,
+    pub devices: Vec<(String, Text)>,
     pub selected_device: Option<String>,
     pub auto_mirror: bool,
     pub dark_screen_while_mirroring: bool,
@@ -44,6 +47,8 @@ mod portable {
     use std::path::Path;
     use std::sync::{Arc, Mutex, mpsc::Sender};
 
+    use crate::i18n::{Locale, Message};
+
     use super::{TrayAction, TrayState};
 
     pub struct SingleInstance;
@@ -56,8 +61,8 @@ mod portable {
 
     pub fn attach_console() {}
 
-    pub fn show_error(message: &str) {
-        eprintln!("{message}");
+    pub fn show_error(locale: Locale, message: &str) {
+        eprintln!("{}", Message::StartupError.with(message).localized(locale));
     }
 
     pub fn run_tray(
@@ -67,7 +72,7 @@ mod portable {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "the system tray is available on Windows; use --monitor on this platform",
+            Message::TrayOnlyWindows.localized(crate::i18n::LanguagePreference::Auto.locale()),
         ))
     }
 }

@@ -25,6 +25,14 @@ Windows x64 的安装版和便携版使用同一套桌面程序与 Android 配�
 
 从仓库根目录运行 Cargo，默认构建桌面端及工作区内的 relay。用 `cargo test --workspace --locked` 运行两个 crate 的测试，用 `cargo build --release --locked` 生成 `target\release\android-usb-tray.exe`。Windows 首次启动在 `%LOCALAPPDATA%\AndroidUSBTray\config.toml` 生成配置，日志也写入该目录。
 
+### 界面语言
+
+AUT 支持简体中文和英文。右键托盘图标，在 **语言 / Language** 中选择 **跟随系统**、**简体中文**或 **English**。选择会写入配置文件，重新打开菜单即可看到新语言。旧配置默认跟随系统，中文系统显示简体中文，其余语言使用英文。也可以直接设置 `language = "auto"`、`"zh-CN"` 或 `"en"`。
+
+命令行的 `--scan` 和 `--monitor` 使用配置语言，`--help` 使用系统语言。日志文件继续使用英文，ADB、scrcpy 和系统返回的诊断详情保留原文。Windows 安装器可独立选择语言，Android VPN 通知随手机系统语言显示，需要安装新版配套 APK。
+
+项目界面文案统一维护在 [i18n](i18n) 下，按 [桌面](i18n/desktop)、[Android](i18n/android/res) 和 [安装器](i18n/installer) 存放。
+
 ### 构建配套 APK
 
 在 Windows 上安装 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，再从仓库根目录运行。

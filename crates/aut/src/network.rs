@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use crate::adb::Adb;
 use crate::config::{Config, SharingMode};
+use crate::i18n::{Text, network::NetworkMessage as Msg};
 use crate::session::{Backoff, Connection};
 
 use forward::ForwardSession;
@@ -33,7 +34,7 @@ pub struct Sharing {
     retry: Backoff,
     policy_retry: Backoff,
     applied_policy: Option<bool>,
-    status: String,
+    status: Text,
 }
 
 impl Sharing {
@@ -47,9 +48,9 @@ impl Sharing {
             policy_retry: Backoff::default(),
             applied_policy: None,
             status: if wanted == SharingMode::Off {
-                "Off".into()
+                SharingMode::Off.label().into()
             } else {
-                format!("Waiting to start · {}", wanted.label())
+                Msg::WaitingToStart.with_text(wanted.label())
             },
         }
     }
@@ -60,14 +61,14 @@ impl Sharing {
         self.retry.reset();
         if self.active.is_none() {
             self.status = if mode == SharingMode::Off {
-                "Off".into()
+                SharingMode::Off.label().into()
             } else {
-                format!("Requested · {}", mode.label())
+                Msg::Requested.with_text(mode.label())
             };
         }
     }
 
-    pub fn status(&self) -> &str {
+    pub fn status(&self) -> &Text {
         &self.status
     }
 
@@ -100,24 +101,25 @@ impl Sharing {
         if let Some(active) = self.active.as_mut() {
             if self.failed || active.mode() != self.wanted {
                 if !online {
-                    self.status = "Waiting for USB to finish sharing cleanup".into();
+                    self.status = Msg::WaitForUsbCleanup.into();
                 } else if self.retry.ready(now) {
                     match stop(active, target, connection) {
                         Ok(true) => {
                             if self.failed {
-                                self.status = format!("{}; resources released", self.status);
+                                self.status = Msg::ResourcesReleased
+                                    .with_text(std::mem::take(&mut self.status));
                                 self.retry.fail(Instant::now());
                             } else {
-                                self.status = "Previous sharing direction stopped".into();
+                                self.status = Msg::PreviousSharingStopped.into();
                             }
                             self.active = None;
                             self.failed = false;
                             self.applied_policy = None;
                         }
-                        Ok(false) => self.status = "Restoring the previous USB functions".into(),
+                        Ok(false) => self.status = Msg::RestoringUsbFunctions.into(),
                         Err(error) => {
                             self.retry.fail(Instant::now());
-                            self.status = format!("Sharing cleanup pending: {error}");
+                            self.status = Msg::SharingCleanupPending.with_text(error);
                         }
                     }
                 }
@@ -125,7 +127,7 @@ impl Sharing {
             }
             match active {
                 Active::Forward(forward) => {
-                    self.status = forward.poll(target, online).to_string();
+                    self.status = forward.poll(target, online).into();
                     if online && !forward.switching() {
                         connection.end_usb_switch();
                     }
@@ -146,37 +148,32 @@ impl Sharing {
                                 }
                             }
                         } else {
-                            Some("waiting to retry".into())
+                            Some(Text::from(Msg::WaitingToRetry))
                         }
                     } else {
                         None
                     };
-                    self.status = match reverse.poll(target, online) {
-                        Ok(ReverseStatus::WaitingForVpn) => {
-                            "Accept VPN permission on the phone".into()
-                        }
-                        Ok(ReverseStatus::Connecting) => "Waiting for the gnirehtet tunnel".into(),
-                        Ok(ReverseStatus::Connected) => "Computer network through USB VPN".into(),
-                        Ok(ReverseStatus::WaitingForAdb) => {
-                            "VPN relay running; waiting for ADB".into()
-                        }
+                    let mut status: Text = match reverse.poll(target, online) {
+                        Ok(ReverseStatus::WaitingForVpn) => Msg::AcceptVpnConsent.into(),
+                        Ok(ReverseStatus::Connecting) => Msg::WaitingForGnirehtetTunnel.into(),
+                        Ok(ReverseStatus::Connected) => Msg::ComputerNetworkThroughVpn.into(),
+                        Ok(ReverseStatus::WaitingForAdb) => Msg::VpnRelayWaitingForAdb.into(),
                         Ok(ReverseStatus::RetryingRelay(detail)) => {
-                            format!("Gnirehtet relay recovery: {detail}")
+                            Msg::RelayRecovery.with_text(detail)
                         }
                         Err(error) => {
                             self.failed = true;
                             self.awaiting_user = error.needs_user_retry;
-                            format!("VPN sharing failed: {error}")
+                            Msg::VpnSharingFailed.with_text(error.message)
                         }
                     };
                     if !self.failed {
-                        self.status.push_str(" | ");
-                        self.status.push_str(reverse.ip_mode_status());
+                        status = status.joined(reverse.ip_mode_status());
                     }
                     if let Some(error) = policy_error {
-                        self.status
-                            .push_str(&format!(" | VPN policy unconfirmed: {error}"));
+                        status = status.joined(Msg::VpnPolicyUnconfirmed.with_text(error));
                     }
+                    self.status = status;
                 }
             }
             return;
@@ -190,13 +187,13 @@ impl Sharing {
         {
             if let Err(error) = Reverse::stop_retained(target, token) {
                 self.retry.fail(Instant::now());
-                self.status = format!("Could not release the phone's previous VPN: {error}");
+                self.status = Msg::PreviousVpnCleanupFailed.with_text(error);
                 return;
             }
             *retained = None;
         }
         match self.wanted {
-            SharingMode::Off => self.status = "Off".into(),
+            SharingMode::Off => self.status = SharingMode::Off.label().into(),
             SharingMode::ComputerToPhone => {
                 let apk = path.with_file_name(&config.apk_path);
                 match Reverse::start(
@@ -207,10 +204,7 @@ impl Sharing {
                     config.enable_ipv6,
                 ) {
                     Ok(reverse) => {
-                        self.status = format!(
-                            "VPN started; waiting for Android | {}",
-                            reverse.ip_mode_status()
-                        );
+                        self.status = Text::from(Msg::VpnStarted).joined(reverse.ip_mode_status());
                         self.active = Some(Active::Reverse(reverse));
                         *retained = None;
                         self.applied_policy = Some(config.close_vpn_on_disconnect);
@@ -224,7 +218,7 @@ impl Sharing {
                         self.active = error
                             .pending_cleanup
                             .map(|session| Active::Reverse(*session));
-                        self.status = format!("VPN sharing failed: {}", error.message);
+                        self.status = Msg::VpnSharingFailed.with_text(error.message);
                     }
                 }
             }
@@ -233,11 +227,11 @@ impl Sharing {
                     connection.begin_usb_switch(Instant::now());
                     self.active = Some(Active::Forward(forward));
                     self.retry.reset();
-                    self.status = "Requested Android USB tethering".into();
+                    self.status = Msg::RequestedUsbTethering.into();
                 }
                 Err(error) => {
                     self.retry.fail(Instant::now());
-                    self.status = format!("USB tethering could not start: {error}");
+                    self.status = Msg::UsbTetheringStartFailed.with_text(error);
                 }
             },
         }
@@ -254,7 +248,9 @@ impl Sharing {
         };
         if online {
             let device = connection.device.clone();
-            if stop(active, |args| adb.target(&device, args), connection)? {
+            if stop(active, |args| adb.target(&device, args), connection)
+                .map_err(|error| error.to_string())?
+            {
                 self.active = None;
                 return Ok(None);
             }
@@ -262,7 +258,9 @@ impl Sharing {
         }
         let retained = match active {
             Active::Reverse(reverse) => {
-                reverse.stop(|_| unreachable!("offline cleanup is local"), false)?;
+                reverse
+                    .stop(|_| unreachable!("offline cleanup is local"), false)
+                    .map_err(|error| error.to_string())?;
                 Some(reverse.token().to_owned())
             }
             Active::Forward(_) => None,
@@ -276,7 +274,7 @@ fn stop(
     active: &mut Active,
     target: impl FnMut(&[&str]) -> Result<String, String>,
     connection: &mut Connection,
-) -> Result<bool, String> {
+) -> Result<bool, Text> {
     match active {
         Active::Reverse(reverse) => reverse.stop(target, true).map(|()| true),
         Active::Forward(forward) => {

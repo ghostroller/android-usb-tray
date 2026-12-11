@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Android USB Tray VPN</string>
+    <string name="vpn_session_name">Android USB Tray</string>
+    <string name="vpn_connecting">Connecting to the computer</string>
+    <string name="vpn_connected">Connected to the computer</string>
+    <string name="vpn_disconnected">Tunnel disconnected. Waiting for the computer</string>
+</resources>

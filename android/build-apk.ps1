@@ -29,10 +29,12 @@ if (!$SdkRoot) {
 }
 $androidJar = Join-Path $SdkRoot "platforms/$Platform/android.jar"
 $tools = Join-Path $SdkRoot "build-tools/$BuildTools"
+$aapt = Join-Path $tools 'aapt2.exe'
+$resources = Join-Path (Split-Path -Parent $PSScriptRoot) 'i18n/android/res'
 $javac = Find-JavaTool 'javac'
 $jar = Find-JavaTool 'jar'
 $keytool = Find-JavaTool 'keytool'
-foreach ($required in @($androidJar, $javac, $jar, $keytool, (Join-Path $tools 'aapt2.exe'), (Join-Path $tools 'zipalign.exe'), (Join-Path $tools 'lib/d8.jar'), (Join-Path $tools 'lib/apksigner.jar'))) {
+foreach ($required in @($androidJar, $javac, $jar, $keytool, $aapt, (Join-Path $tools 'zipalign.exe'), (Join-Path $tools 'lib/d8.jar'), (Join-Path $tools 'lib/apksigner.jar'))) {
     if (!(Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Missing build dependency $required"
     }
@@ -71,18 +73,29 @@ try {
     $classes = (New-Item -ItemType Directory -Path (Join-Path $stage 'classes')).FullName
     $dex = (New-Item -ItemType Directory -Path (Join-Path $stage 'dex')).FullName
     $archive = Join-Path $stage 'classes.jar'
+    $compiledResources = Join-Path $stage 'resources.zip'
+    $generated = (New-Item -ItemType Directory -Path (Join-Path $stage 'generated')).FullName
     $unsigned = Join-Path $stage 'unsigned.apk'
     $aligned = Join-Path $stage 'aligned.apk'
     $signed = Join-Path $stage 'signed.apk'
-    $sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.java' -File -Recurse | ForEach-Object FullName)
     $compileJar = Join-Path $stage 'android.jar'
     Copy-Item -LiteralPath $androidJar -Destination $compileJar
     $assets = Join-Path $stage 'assets'
     $licenses = New-Item -ItemType Directory -Path (Join-Path $assets 'licenses')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE-gnirehtet') -Destination (Join-Path $licenses.FullName 'gnirehtet.txt')
 
+    Invoke-BuildTool $aapt @('compile', '--dir', $resources, '-o', $compiledResources)
+    Invoke-BuildTool $aapt @('link', '-I', $androidJar, '--manifest', (Join-Path $PSScriptRoot 'AndroidManifest.xml'),
+        '--java', $generated, '-A', $assets, '-o', $unsigned, $compiledResources)
+    $sources = @(Get-ChildItem -LiteralPath @((Join-Path $PSScriptRoot 'src'), $generated) -Filter '*.java' -File -Recurse |
+        ForEach-Object FullName)
     Invoke-BuildTool $javac (@('--release', '8', '-encoding', 'UTF-8', '-cp', $compileJar, '-d', $classes) + $sources)
     if ($Test) {
+        $english = [xml](Get-Content -LiteralPath (Join-Path $resources 'values/strings.xml') -Raw -Encoding utf8)
+        $chinese = [xml](Get-Content -LiteralPath (Join-Path $resources 'values-zh/strings.xml') -Raw -Encoding utf8)
+        if (Compare-Object @($english.resources.string.name) @($chinese.resources.string.name)) {
+            throw 'Android English and Chinese string resources must have matching keys.'
+        }
         $testClasses = (New-Item -ItemType Directory -Path (Join-Path $stage 'test-classes')).FullName
         $testSource = Join-Path $PSScriptRoot 'tests/IPPacketOutputStreamTest.java'
         Invoke-BuildTool $javac @('--release', '8', '-cp', $classes, '-d', $testClasses, $testSource)
@@ -90,7 +103,6 @@ try {
     }
     Invoke-BuildTool $jar @('--create', '--file', $archive, '-C', $classes, '.')
     Invoke-BuildTool $java @('-cp', (Join-Path $tools 'lib/d8.jar'), 'com.android.tools.r8.D8', '--lib', $androidJar, '--min-api', '21', '--output', $dex, $archive)
-    Invoke-BuildTool (Join-Path $tools 'aapt2.exe') @('link', '-I', $androidJar, '--manifest', (Join-Path $PSScriptRoot 'AndroidManifest.xml'), '-A', $assets, '-o', $unsigned)
     Invoke-BuildTool $jar @('--update', '--file', $unsigned, '-C', $dex, 'classes.dex')
     Invoke-BuildTool (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
     $signer = @('-jar', (Join-Path $tools 'lib/apksigner.jar'))

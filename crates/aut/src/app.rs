@@ -11,6 +11,7 @@ const SCREEN_GUARD_COMMAND_TIMEOUT: Duration = Duration::from_secs(1);
 use crate::adb::{Adb, Device, State};
 use crate::config::{Config, SharingMode, resolve_tool};
 use crate::desktop::{TrayAction, TrayState};
+use crate::i18n::{Message, Text};
 use crate::network::Sharing;
 use crate::screen_guard::ScreenGuard;
 use crate::session::{Backoff, Connection, Link, Mirror, USB_SWITCH_GRACE};
@@ -35,7 +36,7 @@ pub struct App {
 pub fn run(mut app: App, actions: mpsc::Receiver<TrayAction>, view: Arc<Mutex<TrayState>>) {
     let interval = Duration::from_millis(app.config.poll_interval_ms);
     let mut runtime = Runtime::default();
-    app.report("Android USB Tray started");
+    app.report(Message::Started);
     loop {
         runtime.tick(&mut app);
         if let Ok(mut display) = view.lock() {
@@ -58,7 +59,7 @@ pub fn run(mut app: App, actions: mpsc::Receiver<TrayAction>, view: Arc<Mutex<Tr
         }
     }
     runtime.shutdown(&mut app);
-    app.report("Android USB Tray stopped");
+    app.report(Message::Stopped);
 }
 
 #[derive(Default)]
@@ -67,9 +68,9 @@ struct Runtime {
     session: Option<Session>,
     devices: Vec<Device>,
     adb_retry: Backoff,
-    device_status: String,
-    last_report: String,
-    recent_result: Option<String>,
+    device_status: Text,
+    last_report: Text,
+    recent_result: Option<Text>,
     retained_vpns: HashMap<String, Option<String>>,
     retired_screen_guards: HashMap<String, ScreenGuard>,
 }
@@ -86,10 +87,9 @@ impl Runtime {
                 }
                 Err(error) => {
                     let delay = self.adb_retry.fail(Instant::now());
-                    self.device_status = format!(
-                        "ADB query failed; retry in {} s: {error:#}",
-                        delay.as_secs()
-                    );
+                    self.device_status = Message::AdbQueryFailed
+                        .with(delay.as_secs())
+                        .with(format_args!("{error:#}"));
                     if let Some(session) = &mut self.session {
                         session.connection.invalidate_observation();
                     }
@@ -101,13 +101,11 @@ impl Runtime {
             self.poll_mirror(app, false);
             self.poll_screen_guard(app, false, false);
         }
-        let report = format!(
-            "{} | Mirroring: {} | Phone display: {} | Sharing: {}",
-            self.device_status,
-            self.mirror_status(),
-            self.screen_status(),
-            self.sharing_status()
-        );
+        let report = Message::RuntimeStatus
+            .with_text(&self.device_status)
+            .with_text(self.mirror_status())
+            .with_text(self.screen_status())
+            .with_text(self.sharing_status());
         if self.last_report != report {
             app.report(&report);
             self.last_report = report;
@@ -124,7 +122,7 @@ impl Runtime {
             if link == Link::Ended {
                 retire_screen_guard(session, &mut self.retired_screen_guards);
                 if let Err(error) = session.mirror.stop() {
-                    self.device_status = format!("Old mirroring process cleanup pending: {error}");
+                    self.device_status = Message::MirrorCleanupPending.with(error);
                     return;
                 }
                 match session
@@ -136,22 +134,21 @@ impl Runtime {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        self.device_status =
-                            format!("Old sharing session cleanup pending: {error}");
+                        self.device_status = Message::SharingCleanupPending.with(error);
                         return;
                     }
                 }
-                app.report(&format!(
-                    "USB session #{} ended for {serial}; owned desktop resources released",
-                    session.number
-                ));
+                app.report(Message::SessionEnded.with(session.number).with(&serial));
                 self.session = None;
             } else {
                 if old_id != session.connection.device.id {
-                    app.report(&format!(
-                        "USB session #{} resumed for {serial} (ADB transport {old_id} → {})",
-                        session.number, session.connection.device.id
-                    ));
+                    app.report(
+                        Message::SessionResumed
+                            .with(session.number)
+                            .with(&serial)
+                            .with(old_id)
+                            .with(session.connection.device.id),
+                    );
                     session.mirror.rebind();
                 }
                 let changing_target = app
@@ -180,25 +177,21 @@ impl Runtime {
                 if changing_target && session.sharing.is_off() && session.mirror.stop().is_ok() {
                     tick_screen_guard(session, app, online, false);
                     retire_screen_guard(session, &mut self.retired_screen_guards);
-                    app.report(&format!(
-                        "USB session #{} ended after target selection changed",
-                        session.number
-                    ));
+                    app.report(Message::SessionEndedTargetChanged.with(session.number));
                     self.session = None;
                 } else {
                     let status = match link {
-                        _ if changing_target => "Releasing previous target",
-                        Link::Online if session.sharing.pauses_mirror() => {
-                            "Switching USB functions"
-                        }
+                        _ if changing_target => Message::ReleasingTarget,
+                        Link::Online if session.sharing.pauses_mirror() => Message::SwitchingUsb,
                         Link::Online => State::Online.label(),
                         Link::Unavailable(message) => message,
                         Link::Ended => unreachable!(),
                     };
                     let mirror_ready =
                         online && !session.sharing.pauses_mirror() && !changing_target;
-                    self.device_status =
-                        format!("{} · {status}", session.connection.device.label());
+                    self.device_status = Message::DeviceStatus
+                        .with(session.connection.device.label())
+                        .with_text(status);
                     self.poll_mirror(app, mirror_ready);
                     self.poll_screen_guard(app, online, mirror_ready);
                     return;
@@ -214,15 +207,19 @@ impl Runtime {
                 return;
             }
         };
-        self.device_status = format!("{} · {}", device.label(), device.state.label());
+        self.device_status = Message::DeviceStatus
+            .with(device.label())
+            .with_text(device.state.label());
         if device.state != State::Online {
             return;
         }
         self.serial_counter += 1;
-        app.report(&format!(
-            "USB session #{} started for {} (ADB transport {})",
-            self.serial_counter, device.serial, device.id
-        ));
+        app.report(
+            Message::SessionStarted
+                .with(self.serial_counter)
+                .with(&device.serial)
+                .with(device.id),
+        );
         let wanted = if app.config.auto_share {
             app.config.sharing_mode
         } else {
@@ -279,6 +276,10 @@ impl Runtime {
     fn action(&mut self, app: &mut App, action: TrayAction) {
         let mut next = app.config.clone();
         let save = match &action {
+            TrayAction::SetLanguage(language) => {
+                next.language = *language;
+                true
+            }
             TrayAction::SelectDevice(serial) => {
                 next.device_serial.clone_from(serial);
                 true
@@ -306,7 +307,7 @@ impl Runtime {
             _ => false,
         };
         if save && let Err(error) = next.save(&app.config_path) {
-            let message = format!("Could not save settings: {error:#}");
+            let message = Message::SaveSettingsFailed.with(format_args!("{error:#}"));
             app.report(&message);
             self.recent_result = Some(message);
             return;
@@ -321,60 +322,60 @@ impl Runtime {
                 _ => {}
             }
         }
-        self.recent_result = Some(match action {
+        let result = match action {
+            TrayAction::SetLanguage(_) => Message::ChangeLanguage.into(),
             TrayAction::StartMirroring if self.session.is_none() => {
-                "Connect and authorize a USB device first".into()
+                Message::ConnectAndAuthorize.into()
             }
-            TrayAction::SelectDevice(Some(serial)) => format!("Selected USB device {serial}"),
-            TrayAction::SelectDevice(None) => "Automatic target selection saved".into(),
-            TrayAction::StartMirroring => "Requested scrcpy reconnect".into(),
-            TrayAction::StopMirroring => "Requested scrcpy stop for this connection".into(),
-            TrayAction::SetAutoMirror(true) => "Enabled automatic mirroring on connection".into(),
-            TrayAction::SetAutoMirror(false) => "Disabled automatic mirroring on connection".into(),
-            TrayAction::SetDarkScreenWhileMirroring(true) => {
-                "Enabled dark phone screen during mirroring".into()
-            }
+            TrayAction::SelectDevice(Some(serial)) => Message::SelectedDevice.with(serial),
+            TrayAction::SelectDevice(None) => Message::SavedAutomaticTarget.into(),
+            TrayAction::StartMirroring => Message::RequestedMirrorReconnect.into(),
+            TrayAction::StopMirroring => Message::RequestedMirrorStop.into(),
+            TrayAction::SetAutoMirror(true) => Message::AutoMirrorEnabled.into(),
+            TrayAction::SetAutoMirror(false) => Message::AutoMirrorDisabled.into(),
+            TrayAction::SetDarkScreenWhileMirroring(true) => Message::DarkScreenEnabled.into(),
             TrayAction::SetDarkScreenWhileMirroring(false) => {
-                "Requested restoration of the phone screen".into()
+                Message::ScreenRestoreRequested.into()
             }
-            TrayAction::SetAutoShare(true) => "Enabled automatic sharing on connection".into(),
-            TrayAction::SetAutoShare(false) => "Disabled automatic sharing on connection".into(),
-            TrayAction::SetSharing(mode) => format!("Sharing direction saved · {}", mode.label()),
-            TrayAction::StopSharing => "Requested sharing stop for this connection".into(),
-            TrayAction::SetCloseVpnOnDisconnect(true) => {
-                "Saved VPN policy to close on disconnect".into()
-            }
-            TrayAction::SetCloseVpnOnDisconnect(false) => {
-                "Saved VPN policy to keep waiting for reconnection".into()
-            }
+            TrayAction::SetAutoShare(true) => Message::AutoSharingEnabled.into(),
+            TrayAction::SetAutoShare(false) => Message::AutoSharingDisabled.into(),
+            TrayAction::SetSharing(mode) => Message::SharingDirectionSaved.with_text(mode.label()),
+            TrayAction::StopSharing => Message::RequestedSharingStop.into(),
+            TrayAction::SetCloseVpnOnDisconnect(true) => Message::VpnClosePolicySaved.into(),
+            TrayAction::SetCloseVpnOnDisconnect(false) => Message::VpnKeepPolicySaved.into(),
             TrayAction::Quit => unreachable!(),
-        });
-        app.report(self.recent_result.as_deref().unwrap_or_default());
+        };
+        app.report(&result);
+        self.recent_result = Some(result);
     }
 
-    fn mirror_status(&self) -> &str {
-        self.session
-            .as_ref()
-            .map_or("Off", |session| session.mirror.status())
+    fn mirror_status(&self) -> Text {
+        self.session.as_ref().map_or_else(
+            || Message::Off.into(),
+            |session| session.mirror.status().clone(),
+        )
     }
 
-    fn screen_status(&self) -> &str {
-        self.session
-            .as_ref()
-            .map_or("Off", |session| session.screen_guard.status())
+    fn screen_status(&self) -> Text {
+        self.session.as_ref().map_or_else(
+            || Message::Off.into(),
+            |session| session.screen_guard.status().clone(),
+        )
     }
 
-    fn sharing_status(&self) -> &str {
-        self.session
-            .as_ref()
-            .map_or("Off", |session| session.sharing.status())
+    fn sharing_status(&self) -> Text {
+        self.session.as_ref().map_or_else(
+            || Message::Off.into(),
+            |session| session.sharing.status().clone(),
+        )
     }
 
     fn publish(&self, config: &Config, tray: &mut TrayState) {
-        self.device_status.clone_into(&mut tray.device_status);
-        self.mirror_status().clone_into(&mut tray.mirror_status);
-        self.screen_status().clone_into(&mut tray.screen_status);
-        self.sharing_status().clone_into(&mut tray.sharing_status);
+        tray.language = config.language;
+        tray.device_status.clone_from(&self.device_status);
+        tray.mirror_status = self.mirror_status();
+        tray.screen_status = self.screen_status();
+        tray.sharing_status = self.sharing_status();
         tray.recent_result.clone_from(&self.recent_result);
         tray.devices = self
             .devices
@@ -383,7 +384,9 @@ impl Runtime {
             .map(|device| {
                 (
                     device.serial.clone(),
-                    format!("{} · {}", device.label(), device.state.label()),
+                    Message::DeviceStatus
+                        .with(device.label())
+                        .with_text(device.state.label()),
                 )
             })
             .collect();
@@ -400,7 +403,7 @@ impl Runtime {
             return;
         };
         if let Err(error) = session.mirror.stop() {
-            app.report(&format!("Could not release scrcpy during exit: {error}"));
+            app.report(Message::ExitMirrorReleaseFailed.with(error));
         }
         if session.screen_guard.active() {
             session.screen_guard.retire();
@@ -420,7 +423,7 @@ impl Runtime {
                 }
             }
             if session.screen_guard.active() {
-                app.report("Phone display restoration delegated to the Android screen guard");
+                app.report(Message::ScreenRestoreDelegated);
             } else {
                 app.report(session.screen_guard.status());
             }
@@ -430,7 +433,7 @@ impl Runtime {
         }
         let deadline = Instant::now() + USB_SWITCH_GRACE;
         let grace = Duration::from_millis(app.config.disconnect_grace_ms);
-        let mut pending = "Device unavailable during exit".into();
+        let mut pending = Text::from(Message::ExitDeviceUnavailable);
         while Instant::now() < deadline {
             if let Ok(devices) = app.adb.devices() {
                 match session.connection.observe(&devices, Instant::now(), grace) {
@@ -440,10 +443,10 @@ impl Runtime {
                             .release(&mut session.connection, &app.adb, true)
                         {
                             Ok(_) => {
-                                app.report("Sharing resources released during exit");
+                                app.report(Message::ExitSharingReleased);
                                 return;
                             }
-                            Err(error) => pending = error,
+                            Err(error) => pending = Text::raw(error),
                         }
                     }
                     Link::Ended => break,
@@ -452,16 +455,12 @@ impl Runtime {
             }
             std::thread::sleep(Duration::from_millis(400));
         }
-        app.report(&format!(
-            "Android sharing cleanup unconfirmed during exit: {pending}"
-        ));
+        app.report(Message::ExitSharingCleanupUnconfirmed.with_text(pending));
         if let Err(error) = session
             .sharing
             .release(&mut session.connection, &app.adb, false)
         {
-            app.report(&format!(
-                "Could not release local sharing resources during exit: {error}"
-            ));
+            app.report(Message::ExitSharingReleaseFailed.with(error));
         }
     }
 }
@@ -498,18 +497,18 @@ fn retire_screen_guard(session: &mut Session, retired: &mut HashMap<String, Scre
     }
 }
 
-fn select<'a>(devices: &'a [Device], serial: Option<&str>) -> Result<&'a Device, String> {
+fn select<'a>(devices: &'a [Device], serial: Option<&str>) -> Result<&'a Device, Text> {
     let mut matches = devices.iter().filter(|device| {
         device.selectable() && serial.is_none_or(|serial| serial == device.serial)
     });
     let Some(device) = matches.next() else {
         return Err(match serial {
-            Some(serial) => format!("Waiting for USB device {serial}"),
-            None => "Waiting for an Android USB device".into(),
+            Some(serial) => Message::WaitingSelectedDevice.with(serial),
+            None => Message::WaitingUsbDevice.into(),
         });
     };
     if matches.next().is_some() {
-        return Err("Multiple USB devices; select a target".into());
+        return Err(Message::ChooseTargetDevice.into());
     }
     if devices
         .iter()
@@ -517,10 +516,7 @@ fn select<'a>(devices: &'a [Device], serial: Option<&str>) -> Result<&'a Device,
         .count()
         > 1
     {
-        return Err(format!(
-            "The target {} has multiple ADB transports",
-            device.serial
-        ));
+        return Err(Message::SelectedDeviceAmbiguous.with(&device.serial));
     }
     Ok(device)
 }
@@ -539,7 +535,8 @@ impl App {
         }
     }
 
-    fn report(&mut self, message: &str) {
+    fn report(&mut self, message: impl Into<Text>) {
+        let message = message.into();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -550,7 +547,7 @@ impl App {
             now.subsec_millis()
         );
         if self.monitor {
-            eprintln!("{message}");
+            eprintln!("{}", message.localized(self.config.language.locale()));
         }
     }
 }

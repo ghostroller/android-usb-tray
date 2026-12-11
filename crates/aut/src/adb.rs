@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::i18n::{Message, Text, devices::DeviceMessage};
 use crate::process;
 
 pub const COMPANION_PACKAGE: &str = "io.github.ghostroller.androidusbtray.vpn";
@@ -17,12 +18,12 @@ pub enum State {
 }
 
 impl State {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Message {
         match self {
-            Self::Online => "ADB online",
-            Self::Unauthorized => "Confirm USB debugging on the phone",
-            Self::Offline => "ADB temporarily offline",
-            Self::Unavailable => "Waiting for usable Android ADB",
+            Self::Online => Message::AdbOnline,
+            Self::Unauthorized => Message::AdbUnauthorized,
+            Self::Offline => Message::AdbOffline,
+            Self::Unavailable => Message::AdbUnavailable,
         }
     }
 }
@@ -83,14 +84,13 @@ impl Adb {
 pub fn install_companion(
     mut adb: impl FnMut(&[&str]) -> Result<String, String>,
     apk: &Path,
-) -> Result<(), String> {
-    let path = apk.to_str().filter(|_| apk.is_file()).ok_or_else(|| {
-        format!(
-            "Download the Android USB Tray VPN APK and configure its path ({})",
-            apk.display()
-        )
-    })?;
-    adb(&["install", "-r", path]).map_err(|error| format!("Cannot install VPN APK: {error}"))?;
+) -> Result<(), Text> {
+    let path = apk
+        .to_str()
+        .filter(|_| apk.is_file())
+        .ok_or_else(|| DeviceMessage::CompanionApkMissing.with(apk.display()))?;
+    adb(&["install", "-r", path])
+        .map_err(|error| DeviceMessage::CompanionApkInstallFailed.with(error))?;
     Ok(())
 }
 

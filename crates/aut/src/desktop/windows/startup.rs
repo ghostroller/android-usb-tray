@@ -10,6 +10,8 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::core::w;
 
+use crate::i18n::{Locale, Message};
+
 const RUN_KEY: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const VALUE: *const u16 = w!("Android USB Tray");
 
@@ -33,8 +35,8 @@ pub(super) fn registered() -> io::Result<bool> {
     }
 }
 
-pub(super) fn register(config_path: &Path) -> io::Result<()> {
-    let command = login_command(&std::env::current_exe()?, config_path)?;
+pub(super) fn register(config_path: &Path, locale: Locale) -> io::Result<()> {
+    let command = login_command(&std::env::current_exe()?, config_path, locale)?;
     let mut key = null_mut();
     let code = unsafe {
         RegCreateKeyExW(
@@ -78,7 +80,7 @@ pub(super) fn unregister() -> io::Result<()> {
     check(code)
 }
 
-fn login_command(exe: &Path, config: &Path) -> io::Result<Vec<u16>> {
+fn login_command(exe: &Path, config: &Path, locale: Locale) -> io::Result<Vec<u16>> {
     // Both arguments are file paths. Windows file names cannot end in a path
     // separator or contain a quote, so quoting the complete path is sufficient.
     let mut command = vec![b'"' as u16];
@@ -89,7 +91,7 @@ fn login_command(exe: &Path, config: &Path) -> io::Result<Vec<u16>> {
     if command.len() > 260 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the executable and configuration paths exceed the Windows sign-in command limit",
+            Message::StartupCommandTooLong.localized(locale),
         ));
     }
     command.push(0);

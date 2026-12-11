@@ -1,4 +1,5 @@
 use crate::adb::{COMPANION_PACKAGE as PACKAGE, install_companion};
+use crate::i18n::{Text, network::NetworkMessage as Msg};
 use crate::session::Backoff;
 use relaylib::{IpMode, RelayConfig, RelayHandle, start_relay};
 use std::fmt;
@@ -30,23 +31,23 @@ pub(crate) enum ReverseStatus {
     Connecting,
     Connected,
     WaitingForAdb,
-    RetryingRelay(String),
+    RetryingRelay(Text),
 }
 
 pub(crate) struct StartError {
-    pub message: String,
+    pub message: Text,
     pub pending_cleanup: Option<Box<Reverse>>,
     pub needs_user_retry: bool,
 }
 
 #[derive(Debug)]
 pub(crate) struct ReverseError {
-    message: String,
+    pub(super) message: Text,
     pub needs_user_retry: bool,
 }
 
 impl ReverseError {
-    fn user_retry(message: impl Into<String>) -> Self {
+    fn user_retry(message: impl Into<Text>) -> Self {
         Self {
             message: message.into(),
             needs_user_retry: true,
@@ -54,18 +55,12 @@ impl ReverseError {
     }
 }
 
-impl From<String> for ReverseError {
-    fn from(message: String) -> Self {
+impl From<Text> for ReverseError {
+    fn from(message: Text) -> Self {
         Self {
             message,
             needs_user_retry: false,
         }
-    }
-}
-
-impl From<&str> for ReverseError {
-    fn from(message: &str) -> Self {
-        message.to_owned().into()
     }
 }
 
@@ -78,7 +73,7 @@ impl fmt::Display for ReverseError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionIpMode {
     Ipv4Only,
-    Ipv4Fallback(&'static str),
+    Ipv4Fallback(Msg),
     DualStack,
 }
 
@@ -108,7 +103,7 @@ pub(crate) struct Reverse {
 
 struct RelayRecovery {
     since: Instant,
-    reason: String,
+    reason: Text,
     retry: Backoff,
 }
 
@@ -151,7 +146,7 @@ impl Reverse {
             let pending_cleanup = match session.stop(&mut adb, true) {
                 Ok(()) => None,
                 Err(err) => {
-                    message.push_str(&format!("; {err}"));
+                    message = Msg::PairOfErrors.with_text(message).with_text(err);
                     Some(Box::new(session))
                 }
             };
@@ -182,7 +177,7 @@ impl Reverse {
         self.mapping_may_exist = true;
         let destination = format!("tcp:{}", self.relay_port);
         adb(&["reverse", "--no-rebind", &self.socket, &destination])
-            .map_err(|err| format!("Cannot create ADB reverse mapping: {err}"))?;
+            .map_err(|err| Msg::AdbReverseMappingFailed.with(err))?;
 
         self.vpn_may_exist = true;
         prepare_vpn(&mut adb, &self.token, self.close_on_loss, self.ip_mode)?;
@@ -200,27 +195,27 @@ impl Reverse {
             "token",
             &self.token,
         ])
-        .map_err(|err| format!("Cannot launch Android VPN consent: {err}"))?;
+        .map_err(|err| Msg::CannotLaunchVpnConsent.with(err))?;
         if !start_output
             .lines()
             .any(|line| line.starts_with("Starting:"))
             || start_output.lines().any(|line| line.starts_with("Error"))
         {
-            return Err(format!("Cannot launch Android VPN consent: {start_output}").into());
+            return Err(Msg::CannotLaunchVpnConsent.with(start_output).into());
         }
         self.state_since = Instant::now();
         Ok(())
     }
 
-    pub(crate) fn ip_mode_status(&self) -> &'static str {
+    pub(crate) fn ip_mode_status(&self) -> Msg {
         match self.ip_mode {
-            SessionIpMode::Ipv4Only => "IPv4",
+            SessionIpMode::Ipv4Only => Msg::Ipv4,
             SessionIpMode::Ipv4Fallback(reason) => reason,
-            SessionIpMode::DualStack => "IPv4 + IPv6",
+            SessionIpMode::DualStack => Msg::DualStack,
         }
     }
 
-    fn start_relay(&mut self, allow_startup_fallback: bool) -> Result<(), String> {
+    fn start_relay(&mut self, allow_startup_fallback: bool) -> Result<(), Text> {
         let port = self.relay_port;
         let config = RelayConfig::new(port).with_ip_mode(self.ip_mode.relay_mode());
         let result = match start_relay(config) {
@@ -229,14 +224,12 @@ impl Reverse {
                     && self.ip_mode == SessionIpMode::DualStack
                     && error.kind() == io::ErrorKind::Unsupported =>
             {
-                self.ip_mode =
-                    SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 sockets unavailable)");
+                self.ip_mode = SessionIpMode::Ipv4Fallback(Msg::Ipv4FallbackNoSockets);
                 start_relay(RelayConfig::new(port))
             }
             result => result,
         };
-        let relay = result
-            .map_err(|error| format!("Cannot start gnirehtet relay on port {port}: {error}"))?;
+        let relay = result.map_err(|error| Msg::StartRelayFailed.with(port).with(error))?;
         self.relay_port = relay.local_addr().port();
         self.relay = Some(relay);
         Ok(())
@@ -259,15 +252,15 @@ impl Reverse {
                 self.ever_connected = true;
                 ReverseStatus::Connected
             }
-            "denied" => return Err(ReverseError::user_retry("Android VPN consent was denied")),
+            "denied" => return Err(ReverseError::user_retry(Msg::VpnConsentDenied)),
             "initial_timeout" => {
-                return Err("Android VPN tunnel timed out before the first handshake".into());
+                return Err(Text::from(Msg::VpnHandshakeTimedOut).into());
             }
-            "lost" => return Err("Android closed the VPN after the relay tunnel was lost".into()),
-            "failed" => return Err("Android could not establish the VPN".into()),
-            "revoked" => return Err(ReverseError::user_retry("Android revoked VPN permission")),
+            "lost" => return Err(Text::from(Msg::VpnClosedAfterTunnelLost).into()),
+            "failed" => return Err(Text::from(Msg::AndroidVpnFailed).into()),
+            "revoked" => return Err(ReverseError::user_retry(Msg::VpnConsentRevoked)),
             other => {
-                return Err(format!("Android VPN session is no longer active ({other})").into());
+                return Err(Msg::VpnNoLongerActive.with(other).into());
             }
         };
         if self.last_state.as_ref() != Some(&status) {
@@ -276,13 +269,13 @@ impl Reverse {
         }
         let elapsed = self.state_since.elapsed();
         if status == ReverseStatus::WaitingForVpn && elapsed >= CONSENT_TIMEOUT {
-            return Err(ReverseError::user_retry("Android VPN consent timed out"));
+            return Err(ReverseError::user_retry(Msg::VpnConsentTimedOut));
         }
         if status == ReverseStatus::Connecting
             && !self.ever_connected
             && elapsed >= INITIAL_CONNECT_TIMEOUT
         {
-            return Err("Android VPN tunnel timed out before the first handshake".into());
+            return Err(Text::from(Msg::VpnHandshakeTimedOut).into());
         }
         if self.relay.is_none() {
             let reason = self.recover_relay()?;
@@ -298,13 +291,13 @@ impl Reverse {
     fn observe_relay(&mut self) {
         if let Some(relay) = self.relay.take_if(|relay| relay.is_finished()) {
             let reason = match relay.wait() {
-                Ok(()) => "Relay exited unexpectedly".into(),
-                Err(error) => format!("Relay exited: {error}"),
+                Ok(()) => Msg::RelayUnexpectedExit.into(),
+                Err(error) => Msg::RelayExited.with(error),
             };
             let now = Instant::now();
             let recovery = self.recovery.get_or_insert_with(|| RelayRecovery {
                 since: now,
-                reason: String::new(),
+                reason: Text::default(),
                 retry: Backoff::default(),
             });
             recovery.since = now;
@@ -313,28 +306,23 @@ impl Reverse {
         }
     }
 
-    fn recover_relay(&mut self) -> Result<String, ReverseError> {
+    fn recover_relay(&mut self) -> Result<Text, ReverseError> {
         let recovery = self
             .recovery
             .as_ref()
-            .ok_or("Gnirehtet relay has stopped")?;
+            .ok_or_else(|| Text::from(Msg::RelayStopped))?;
         if self.close_on_loss && self.ever_connected {
             if recovery.since.elapsed() >= VPN_LOSS_TIMEOUT {
-                return Err(format!(
-                    "{}; waiting for Android to close the VPN timed out",
-                    recovery.reason
-                )
-                .into());
+                return Err(Msg::AndroidVpnCloseTimedOut
+                    .with_text(recovery.reason.clone())
+                    .into());
             }
-            return Ok(format!(
-                "{}; waiting for Android to close the VPN",
-                recovery.reason
-            ));
+            return Ok(Msg::WaitingForAndroidVpnClose.with_text(recovery.reason.clone()));
         }
         let reason = recovery.reason.clone();
         if recovery.retry.ready(Instant::now()) {
             match self.start_relay(false) {
-                Ok(()) => return Ok("Relay restarted; waiting for the Android tunnel".into()),
+                Ok(()) => return Ok(Msg::RelayRestarted.into()),
                 Err(error) => {
                     self.stop_relay()?;
                     if let Some(recovery) = self.recovery.as_mut() {
@@ -352,16 +340,13 @@ impl Reverse {
         &mut self,
         mut adb: impl FnMut(&[&str]) -> AdbResult,
         close: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         let result = control(&mut adb, "policy", &self.token, close)?;
         if result.close == close && result.state == "applied" {
             self.close_on_loss = close;
             Ok(())
         } else {
-            Err(format!(
-                "Android did not apply VPN policy ({})",
-                result.state
-            ))
+            Err(Msg::AndroidVpnPolicyNotApplied.with(result.state))
         }
     }
 
@@ -372,11 +357,11 @@ impl Reverse {
     pub(crate) fn stop_retained(
         mut adb: impl FnMut(&[&str]) -> AdbResult,
         token: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         let result = control(&mut adb, "stop", token, false)?;
         match result.state.as_str() {
             "stopped" | "stale" => Ok(()),
-            other => Err(format!("Android VPN cleanup was not confirmed ({other})")),
+            other => Err(Msg::AndroidVpnCleanupUnconfirmed.with(other)),
         }
     }
 
@@ -384,7 +369,7 @@ impl Reverse {
         &mut self,
         mut adb: impl FnMut(&[&str]) -> AdbResult,
         online: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Text> {
         let mut errors = Vec::new();
         if self.vpn_may_exist {
             if online {
@@ -410,25 +395,27 @@ impl Reverse {
         if let Err(error) = self.stop_relay() {
             errors.push(error);
         }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors.join("; "))
+        match errors
+            .into_iter()
+            .reduce(|first, next| Msg::PairOfErrors.with_text(first).with_text(next))
+        {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 
-    fn stop_relay(&mut self) -> Result<(), String> {
+    fn stop_relay(&mut self) -> Result<(), Text> {
         let Some(relay) = self.relay.as_ref() else {
             return Ok(());
         };
         relay
             .request_stop()
-            .map_err(|error| format!("Could not stop gnirehtet relay: {error}"))?;
+            .map_err(|error| Msg::StopRelayFailed.with(error))?;
         self.relay
             .take()
             .expect("relay handle was present")
             .wait()
-            .map_err(|error| format!("Gnirehtet relay exited with an error: {error}"))
+            .map_err(|error| Msg::RelayExitError.with(error))
     }
 }
 
@@ -439,12 +426,10 @@ fn select_ipv6_mode(
     if !control(&mut adb, "capabilities", "0", false)
         .is_ok_and(|ack| ack.state == "ipv6" && !ack.close)
     {
-        return SessionIpMode::Ipv4Fallback(
-            "IPv4 fallback (Android APK did not confirm IPv6 support)",
-        );
+        return SessionIpMode::Ipv4Fallback(Msg::Ipv4FallbackNoSupport);
     }
     if !ipv6_egress() {
-        return SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 TCP probe failed)");
+        return SessionIpMode::Ipv4Fallback(Msg::Ipv4FallbackProbeFailed);
     }
     SessionIpMode::DualStack
 }
@@ -470,11 +455,10 @@ fn prepare_vpn(
     if result.state == state && result.close == close {
         Ok(())
     } else {
-        Err(format!(
-            "Android did not confirm {state} and the requested VPN policy ({})",
-            result.state
-        )
-        .into())
+        Err(Msg::AndroidVpnSetupUnconfirmed
+            .with(state)
+            .with(result.state)
+            .into())
     }
 }
 
@@ -495,27 +479,23 @@ fn ensure_client(
     let no_reply = match control(&mut adb, "hello", "0", false) {
         Ok(ack) if ack.state == "protocol1" => return Ok(()),
         Ok(ack) => {
-            return Err(ReverseError::user_retry(format!(
-                "Incompatible Android VPN APK ({})",
-                ack.state
-            )));
+            return Err(ReverseError::user_retry(
+                Msg::IncompatibleAndroidVpnApk.with(ack.state),
+            ));
         }
         Err(error) => error,
     };
     let packages = adb(&[
         "shell", "pm", "list", "packages", "--user", "current", PACKAGE,
-    ])?;
+    ])
+    .map_err(|error| Msg::QueryAndroidVpnApkFailed.with(error))?;
     let package = format!("package:{PACKAGE}");
     if packages.lines().any(|line| line.trim() == package) {
         // Launch without a session so a cached APK can respond without opening a VPN.
         adb(&[
             "shell", "am", "start", "-W", "--user", "current", "-n", ACTIVITY,
         ])
-        .map_err(|error| {
-            format!(
-                "Cannot open installed Android VPN APK: {error}. Initial control error: {no_reply}"
-            )
-        })?;
+        .map_err(|error| Msg::OpenAndroidVpnApkFailed.with(error).with_text(no_reply))?;
     } else {
         install_companion(&mut adb, apk).map_err(ReverseError::user_retry)?;
     }
@@ -523,10 +503,9 @@ fn ensure_client(
     if response.state == "protocol1" {
         Ok(())
     } else {
-        Err(ReverseError::user_retry(format!(
-            "Incompatible Android VPN APK ({})",
-            response.state
-        )))
+        Err(ReverseError::user_retry(
+            Msg::IncompatibleAndroidVpnApk.with(response.state),
+        ))
     }
 }
 
@@ -534,16 +513,16 @@ fn remove_mapping(
     mut adb: impl FnMut(&[&str]) -> AdbResult,
     socket: &str,
     destination: &str,
-) -> Result<(), String> {
-    let mappings = adb(&["reverse", "--list"])
-        .map_err(|err| format!("Cannot query ADB reverse mapping for cleanup: {err}"))?;
+) -> Result<(), Text> {
+    let mappings =
+        adb(&["reverse", "--list"]).map_err(|err| Msg::QueryReverseForCleanupFailed.with(err))?;
     let owns_mapping = mappings.lines().any(|line| {
         let mut fields = line.split_whitespace().rev();
         fields.next() == Some(destination) && fields.next() == Some(socket)
     });
     if owns_mapping {
         adb(&["reverse", "--remove", socket])
-            .map_err(|err| format!("Cannot remove ADB reverse mapping: {err}"))?;
+            .map_err(|err| Msg::RemoveReverseMappingFailed.with(err))?;
     }
     Ok(())
 }
@@ -559,7 +538,7 @@ fn control(
     operation: &str,
     token: &str,
     close: bool,
-) -> Result<Acknowledgement, String> {
+) -> Result<Acknowledgement, Text> {
     control_with_extras(adb, operation, token, close, &[])
 }
 
@@ -569,7 +548,7 @@ fn control_with_extras(
     token: &str,
     close: bool,
     extras: &[&str],
-) -> Result<Acknowledgement, String> {
+) -> Result<Acknowledgement, Text> {
     let mut args = vec![
         "shell",
         "am",
@@ -594,9 +573,11 @@ fn control_with_extras(
         if close { "true" } else { "false" },
     ];
     args.extend_from_slice(extras);
-    let output = adb(&args).map_err(|err| format!("Android VPN {operation} failed: {err}"))?;
+    let output = adb(&args).map_err(|err| Msg::VpnControlFailed.with(operation).with(err))?;
     parse_ack(&output, token).ok_or_else(|| {
-        format!("Android VPN {operation} returned no matching acknowledgement ({output})")
+        Msg::NoVpnControlAcknowledgement
+            .with(operation)
+            .with(output)
     })
 }
 
@@ -641,7 +622,7 @@ mod tests {
         ) else {
             panic!("an occupied relay port must prevent reverse sharing");
         };
-        assert!(error.message.contains(&format!("port {port}")));
+        assert!(error.message.to_string().contains(&format!("port {port}")));
         assert!(error.pending_cleanup.is_none());
     }
 
@@ -695,7 +676,7 @@ mod tests {
         )
         .unwrap_or_else(|error| panic!("{}", error.message));
 
-        assert_eq!(session.ip_mode_status(), "IPv4");
+        assert_eq!(session.ip_mode_status(), Msg::Ipv4);
         session
             .stop(|_| panic!("device is offline"), false)
             .unwrap();
@@ -724,7 +705,7 @@ mod tests {
         );
         assert_eq!(
             mode,
-            SessionIpMode::Ipv4Fallback("IPv4 fallback (Android APK did not confirm IPv6 support)")
+            SessionIpMode::Ipv4Fallback(Msg::Ipv4FallbackNoSupport)
         );
     }
 
@@ -737,7 +718,7 @@ mod tests {
         };
         assert_eq!(
             select_ipv6_mode(capability, || false),
-            SessionIpMode::Ipv4Fallback("IPv4 fallback (host IPv6 TCP probe failed)")
+            SessionIpMode::Ipv4Fallback(Msg::Ipv4FallbackProbeFailed)
         );
         assert_eq!(
             select_ipv6_mode(capability, || true),

@@ -11,18 +11,20 @@ use windows_sys::core::w;
 
 use crate::config::SharingMode;
 use crate::desktop::{TrayAction, TrayState};
+use crate::i18n::{LanguagePreference, Locale, Message, Text};
 
 use super::startup;
 
 pub(super) fn show(
     hwnd: HWND,
     state: &TrayState,
+    locale: Locale,
     config: &Path,
     position: Option<POINT>,
     sender: &Sender<TrayAction>,
 ) -> io::Result<()> {
     let startup = startup::registered();
-    let (menu, actions) = build(state, startup.as_ref().ok().copied())?;
+    let (menu, actions) = build(state, locale, startup.as_ref().ok().copied())?;
     let position = match position {
         Some(position) => position,
         None => {
@@ -64,19 +66,19 @@ pub(super) fn show(
         Some(MenuAction::Core(action)) => {
             sender
                 .send(action)
-                .map_err(|_| io::Error::other("the Android USB Tray worker has exited"))?;
+                .map_err(|_| io::Error::other(Message::WorkerExited.localized(locale)))?;
         }
         Some(MenuAction::ToggleStartup) => match startup? {
             true => startup::unregister()?,
-            false => startup::register(config)?,
+            false => startup::register(config, locale)?,
         },
-        Some(MenuAction::OpenLog) => open_log(hwnd, &state.log_file)?,
+        Some(MenuAction::OpenLog) => open_log(hwnd, &state.log_file, locale)?,
         None => {}
     }
     Ok(())
 }
 
-fn open_log(hwnd: HWND, path: &Path) -> io::Result<()> {
+fn open_log(hwnd: HWND, path: &Path, locale: Locale) -> io::Result<()> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let result = unsafe {
         ShellExecuteW(
@@ -89,44 +91,46 @@ fn open_log(hwnd: HWND, path: &Path) -> io::Result<()> {
         )
     };
     if (result as usize) <= 32 {
-        return Err(io::Error::other(format!(
-            "Windows could not open the log file (shell result {})",
-            result as usize
-        )));
+        return Err(io::Error::other(
+            Message::OpenLogFailed
+                .with(result as usize)
+                .localized(locale),
+        ));
     }
     Ok(())
 }
 
 fn build(
     state: &TrayState,
+    locale: Locale,
     startup_registered: Option<bool>,
 ) -> io::Result<(Menu, Vec<MenuAction>)> {
     let mut actions = Vec::new();
     let menu = Menu::new()?;
-    menu.status("Device", &state.device_status)?;
-    menu.status("Mirroring", &state.mirror_status)?;
+    menu.status(locale, Message::Device, &state.device_status)?;
+    menu.status(locale, Message::Mirroring, &state.mirror_status)?;
     if state.dark_screen_while_mirroring
-        || (!state.screen_status.is_empty() && state.screen_status != "Off")
+        || (!state.screen_status.is_empty() && state.screen_status != Text::from(Message::Off))
     {
-        menu.status("Phone display", &state.screen_status)?;
+        menu.status(locale, Message::PhoneDisplay, &state.screen_status)?;
     }
-    menu.status("Network", &state.sharing_status)?;
+    menu.status(locale, Message::Network, &state.sharing_status)?;
     if let Some(recent) = &state.recent_result {
-        menu.status("Recent", recent)?;
+        menu.status(locale, Message::Recent, recent)?;
     }
     menu.separator()?;
 
     let devices = Menu::new()?;
     devices.command(
         &mut actions,
-        "Select automatically",
+        Message::SelectAutomatically.localized(locale),
         state.selected_device.is_none(),
         TrayAction::SelectDevice(None),
     )?;
     for (serial, label) in &state.devices {
         devices.command(
             &mut actions,
-            label,
+            &label.localized(locale),
             state.selected_device.as_ref() == Some(serial),
             TrayAction::SelectDevice(Some(serial.clone())),
         )?;
@@ -136,21 +140,21 @@ fn build(
     {
         devices.command(
             &mut actions,
-            &format!("{serial} (disconnected)"),
+            &Message::DisconnectedDevice.with(serial).localized(locale),
             true,
             TrayAction::SelectDevice(Some(serial.clone())),
         )?;
     }
-    menu.submenu("Target device", devices)?;
+    menu.submenu(Message::TargetDevice.localized(locale), devices)?;
     menu.command(
         &mut actions,
-        "Reconnect mirroring",
+        Message::ReconnectMirroring.localized(locale),
         false,
         TrayAction::StartMirroring,
     )?;
     menu.command(
         &mut actions,
-        "Stop mirroring",
+        Message::StopMirroring.localized(locale),
         false,
         TrayAction::StopMirroring,
     )?;
@@ -163,7 +167,7 @@ fn build(
     ] {
         sharing.command(
             &mut actions,
-            mode.label(),
+            mode.label().localized(locale),
             state.sharing_mode == mode,
             TrayAction::SetSharing(mode),
         )?;
@@ -171,51 +175,70 @@ fn build(
     sharing.separator()?;
     sharing.command(
         &mut actions,
-        "Stop sharing for this connection",
+        Message::StopSharing.localized(locale),
         false,
         TrayAction::StopSharing,
     )?;
-    menu.submenu("Network sharing", sharing)?;
+    menu.submenu(Message::NetworkSharing.localized(locale), sharing)?;
     menu.separator()?;
 
     menu.command(
         &mut actions,
-        "Mirror automatically",
+        Message::MirrorAutomatically.localized(locale),
         state.auto_mirror,
         TrayAction::SetAutoMirror(!state.auto_mirror),
     )?;
     menu.command(
         &mut actions,
-        "Keep phone screen dark while mirroring",
+        Message::KeepScreenDark.localized(locale),
         state.dark_screen_while_mirroring,
         TrayAction::SetDarkScreenWhileMirroring(!state.dark_screen_while_mirroring),
     )?;
     menu.command(
         &mut actions,
-        "Share automatically",
+        Message::ShareAutomatically.localized(locale),
         state.auto_share,
         TrayAction::SetAutoShare(!state.auto_share),
     )?;
     menu.command(
         &mut actions,
-        "Close phone VPN when the tunnel disconnects",
+        Message::CloseVpnOnDisconnect.localized(locale),
         state.close_vpn_on_disconnect,
         TrayAction::SetCloseVpnOnDisconnect(!state.close_vpn_on_disconnect),
     )?;
     menu.command(
         &mut actions,
-        "Start at sign-in",
+        Message::StartAtSignIn.localized(locale),
         startup_registered.unwrap_or(false),
         MenuAction::ToggleStartup,
     )?;
     if startup_registered.is_none() {
-        menu.status("Sign-in", "Could not read startup registration")?;
+        menu.status(locale, Message::SignIn, Message::StartupReadFailed)?;
     }
+    let language = Menu::new()?;
+    for (preference, label) in [
+        (LanguagePreference::Auto, Message::LanguageAuto),
+        (LanguagePreference::En, Message::LanguageEnglish),
+        (LanguagePreference::ZhCn, Message::LanguageChinese),
+    ] {
+        language.command(
+            &mut actions,
+            label.localized(locale),
+            preference == state.language,
+            TrayAction::SetLanguage(preference),
+        )?;
+    }
+    menu.submenu(Message::Language.localized(locale), language)?;
     menu.separator()?;
-    menu.command(&mut actions, "Open log", false, MenuAction::OpenLog)?;
     menu.command(
         &mut actions,
-        "Exit Android USB Tray",
+        Message::OpenLog.localized(locale),
+        false,
+        MenuAction::OpenLog,
+    )?;
+    menu.command(
+        &mut actions,
+        Message::Exit.localized(locale),
         false,
         TrayAction::Quit,
     )?;
@@ -253,12 +276,9 @@ impl Menu {
         Ok(())
     }
 
-    fn status(&self, name: &str, status: &str) -> io::Result<()> {
-        self.insert(
-            wm::MF_STRING | wm::MF_GRAYED,
-            0,
-            &format!("{name}: {status}"),
-        )
+    fn status(&self, locale: Locale, name: Message, status: impl Into<Text>) -> io::Result<()> {
+        let label = Message::StatusRow.with_text(name).with_text(status);
+        self.insert(wm::MF_STRING | wm::MF_GRAYED, 0, &label.localized(locale))
     }
 
     fn separator(&self) -> io::Result<()> {
@@ -309,4 +329,50 @@ fn menu_label(label: &str) -> Vec<u16> {
         .encode_utf16()
         .chain([0])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label_at(menu: &Menu, index: u32) -> String {
+        let mut buffer = [0; 128];
+        let count = unsafe {
+            wm::GetMenuStringW(
+                menu.0,
+                index,
+                buffer.as_mut_ptr(),
+                buffer.len() as i32,
+                wm::MF_BYPOSITION,
+            )
+        };
+        assert!(count > 0);
+        String::from_utf16(&buffer[..count as usize]).unwrap()
+    }
+
+    #[test]
+    fn rebuilt_menu_translates_existing_statuses_and_commands() {
+        let mut state = TrayState {
+            language: LanguagePreference::En,
+            device_status: Message::DeviceStatus
+                .with("Test device")
+                .with_text(Message::AdbOnline),
+            mirror_status: Message::Off.into(),
+            screen_status: Message::Off.into(),
+            sharing_status: Message::Off.into(),
+            ..TrayState::default()
+        };
+        let (english, _) = build(&state, state.language.locale(), Some(true)).unwrap();
+        assert_eq!(label_at(&english, 0), "Device: Test device · ADB online");
+        assert_eq!(label_at(&english, 1), "Mirroring: Off");
+        assert_eq!(label_at(&english, 2), "Network: Off");
+        assert_eq!(label_at(&english, 5), "Reconnect mirroring");
+
+        state.language = LanguagePreference::ZhCn;
+        let (chinese, _) = build(&state, state.language.locale(), Some(true)).unwrap();
+        assert_eq!(label_at(&chinese, 0), "设备：Test device · ADB 已连接");
+        assert_eq!(label_at(&chinese, 1), "投屏：关闭");
+        assert_eq!(label_at(&chinese, 2), "网络：关闭");
+        assert_eq!(label_at(&chinese, 5), "重新投屏");
+    }
 }

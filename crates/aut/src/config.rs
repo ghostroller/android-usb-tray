@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{LanguagePreference, Locale, Message};
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SharingMode {
@@ -16,11 +18,11 @@ pub enum SharingMode {
 }
 
 impl SharingMode {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> Message {
         match self {
-            Self::Off => "Off",
-            Self::ComputerToPhone => "Use computer Internet",
-            Self::PhoneToComputer => "Use phone Internet",
+            Self::Off => Message::Off,
+            Self::ComputerToPhone => Message::ComputerInternet,
+            Self::PhoneToComputer => Message::PhoneInternet,
         }
     }
 }
@@ -28,6 +30,7 @@ impl SharingMode {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub language: LanguagePreference,
     pub adb_path: PathBuf,
     pub scrcpy_path: PathBuf,
     #[serde(rename = "relay_path", skip_serializing)]
@@ -48,6 +51,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            language: LanguagePreference::Auto,
             adb_path: "adb".into(),
             scrcpy_path: "scrcpy".into(),
             _legacy_relay_path: None,
@@ -67,18 +71,27 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn load(path: &Path) -> Result<Self> {
-        let content = fs::read_to_string(path)
-            .with_context(|| format!("could not read {}", path.display()))?;
-        let config: Self = toml::from_str(&content)
-            .with_context(|| format!("invalid configuration in {}", path.display()))?;
-        config.validate()?;
+    pub fn load(path: &Path, fallback_locale: Locale) -> Result<Self> {
+        let content = fs::read_to_string(path).with_context(|| {
+            Message::ReadConfig
+                .with(path.display())
+                .localized(fallback_locale)
+        })?;
+        let config: Self = toml::from_str(&content).with_context(|| {
+            Message::InvalidConfig
+                .with(path.display())
+                .localized(fallback_locale)
+        })?;
+        config.validate(config.language.locale())?;
         Ok(config)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        self.validate()?;
-        let directory = path.parent().context("missing configuration directory")?;
+        let locale = self.language.locale();
+        self.validate(locale)?;
+        let directory = path
+            .parent()
+            .context(Message::MissingConfigDirectory.localized(locale))?;
         fs::create_dir_all(directory)?;
         let mut pending = tempfile::NamedTempFile::new_in(directory)?;
         pending.write_all(toml::to_string_pretty(self)?.as_bytes())?;
@@ -87,27 +100,33 @@ impl Config {
         Ok(())
     }
 
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, locale: Locale) -> Result<()> {
         for (name, path) in [
             ("adb_path", &self.adb_path),
             ("scrcpy_path", &self.scrcpy_path),
             ("apk_path", &self.apk_path),
         ] {
-            ensure!(!path.as_os_str().is_empty(), "{name} cannot be empty");
+            ensure!(
+                !path.as_os_str().is_empty(),
+                Message::EmptyConfigPath.with(name).localized(locale)
+            );
         }
         ensure!(
             (200..=10_000).contains(&self.poll_interval_ms),
-            "poll_interval_ms must be between 200 and 10000"
+            Message::InvalidPollInterval.localized(locale)
         );
         ensure!(
             (200..=30_000).contains(&self.disconnect_grace_ms),
-            "disconnect_grace_ms must be between 200 and 30000"
+            Message::InvalidDisconnectGrace.localized(locale)
         );
-        ensure!(self.relay_port != 0, "relay_port cannot be zero");
+        ensure!(
+            self.relay_port != 0,
+            Message::InvalidRelayPort.localized(locale)
+        );
         if let Some(serial) = &self.device_serial {
             ensure!(
                 !serial.trim().is_empty() && !serial.chars().any(char::is_control),
-                "device_serial must be a nonempty ADB serial"
+                Message::InvalidDeviceSerial.localized(locale)
             );
         }
         Ok(())
@@ -142,7 +161,8 @@ mod tests {
     fn accepts_old_relay_path_without_saving_it_again() {
         let config: Config =
             toml::from_str("relay_path = 'gnirehtet.exe'\nrelay_port = 45678").unwrap();
-        config.validate().unwrap();
+        config.validate(Locale::English).unwrap();
+        assert_eq!(config.language, LanguagePreference::Auto);
         assert_eq!(config.relay_port, 45678);
         assert!(!config.enable_ipv6);
         assert!(!config.dark_screen_while_mirroring);
@@ -154,7 +174,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         Config::default().save(&path).unwrap();
-        let mut config = Config::load(&path).unwrap();
+        let mut config = Config::load(&path, Locale::English).unwrap();
+        config.language = LanguagePreference::ZhCn;
         config.auto_mirror = false;
         config.dark_screen_while_mirroring = true;
         config.enable_ipv6 = true;
@@ -162,7 +183,8 @@ mod tests {
         config.sharing_mode = SharingMode::PhoneToComputer;
         config.save(&path).unwrap();
 
-        let saved = Config::load(&path).unwrap();
+        let saved = Config::load(&path, Locale::English).unwrap();
+        assert_eq!(saved.language, LanguagePreference::ZhCn);
         assert!(!saved.auto_mirror);
         assert!(saved.dark_screen_while_mirroring);
         assert!(saved.enable_ipv6);

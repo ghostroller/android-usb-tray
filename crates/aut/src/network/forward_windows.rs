@@ -18,7 +18,7 @@ use windows_sys::Win32::Networking::WinSock::{
     SOCKET_ERROR, WSAGetLastError, setsockopt,
 };
 
-use super::{Adapter, ProbeResult, UsbLink};
+use super::{Adapter, Msg, ProbeResult, UsbLink};
 
 const HTTP_HOST: &str = "www.msftconnecttest.com";
 const DNS_SERVERS: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(223, 5, 5, 5)];
@@ -156,7 +156,7 @@ pub(super) fn probe(link: UsbLink) -> io::Result<ProbeResult> {
         Ok(destination) => {
             return Ok(ProbeResult {
                 destination,
-                method: "HTTP",
+                method: Msg::ProbeHttp,
             });
         }
         Err(error) => error,
@@ -168,7 +168,7 @@ pub(super) fn probe(link: UsbLink) -> io::Result<ProbeResult> {
             Ok(()) => {
                 return Ok(ProbeResult {
                     destination,
-                    method: "public DNS",
+                    method: Msg::ProbePublicDns,
                 });
             }
             Err(error) => dns_error = Some(error),

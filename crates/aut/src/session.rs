@@ -1,4 +1,5 @@
 use crate::adb::{Device, State};
+use crate::i18n::{Message, Text, devices::DeviceMessage};
 use crate::process::{ManagedChild, quiet_command};
 use std::fs::File;
 use std::io;
@@ -11,7 +12,7 @@ pub const USB_SWITCH_GRACE: Duration = Duration::from_secs(20);
 #[derive(Debug, PartialEq, Eq)]
 pub enum Link {
     Online,
-    Unavailable(&'static str),
+    Unavailable(Message),
     Ended,
 }
 
@@ -56,7 +57,7 @@ impl Connection {
                 .count()
                 > 1
             {
-                return Link::Unavailable("Multiple ADB transports use the target serial");
+                return Link::Unavailable(Message::DuplicateTargetTransport);
             }
             if device.id != self.device.id {
                 let same_bus = self.device.bus.is_empty()
@@ -69,18 +70,18 @@ impl Connection {
             self.device = device.clone();
             return match device.state {
                 State::Online => Link::Online,
-                _ if switching => Link::Unavailable("Waiting for USB functions to switch"),
+                _ if switching => Link::Unavailable(Message::WaitingUsbFunctions),
                 state => Link::Unavailable(state.label()),
             };
         }
         if switching {
-            return Link::Unavailable("Waiting for the phone to re-enumerate over USB");
+            return Link::Unavailable(Message::WaitingUsbReenumeration);
         }
         let since = *self.missing_since.get_or_insert(now);
         if now.duration_since(since) >= grace {
             Link::Ended
         } else {
-            Link::Unavailable("USB transport missing, confirming disconnect")
+            Link::Unavailable(Message::ConfirmingUsbDisconnect)
         }
     }
 }
@@ -114,7 +115,7 @@ pub struct Mirror {
     restart: bool,
     retry: Backoff,
     child: Option<(ManagedChild, Instant)>,
-    status: String,
+    status: Text,
 }
 
 impl Mirror {
@@ -124,7 +125,7 @@ impl Mirror {
             restart: false,
             retry: Backoff::default(),
             child: None,
-            status: String::new(),
+            status: Text::default(),
         }
     }
 
@@ -138,7 +139,7 @@ impl Mirror {
         self.retry.reset();
     }
 
-    pub fn status(&self) -> &str {
+    pub fn status(&self) -> &Text {
         &self.status
     }
 
@@ -159,16 +160,15 @@ impl Mirror {
     ) {
         if !self.wanted || self.restart {
             if let Err(error) = self.stop() {
-                self.status = format!("Could not stop scrcpy: {error}");
+                self.status = DeviceMessage::ScrcpyStopFailed.with(error);
                 return;
             }
             self.restart = false;
             self.status = if self.wanted {
-                "Waiting for ADB"
+                DeviceMessage::WaitingForAdb.into()
             } else {
-                "Off"
-            }
-            .into();
+                Message::Off.into()
+            };
         }
         if let Some((child, since)) = &mut self.child {
             match child.try_wait() {
@@ -181,13 +181,13 @@ impl Mirror {
                 Ok(Some(exit)) => {
                     self.child = None;
                     if device.is_some() {
-                        self.failure(now, format!("scrcpy exited with {exit}"));
+                        self.failure(now, DeviceMessage::ScrcpyExited.with(exit));
                     } else {
-                        self.status = format!("scrcpy exited with {exit}; waiting for USB");
+                        self.status = DeviceMessage::ScrcpyExitedWaitingUsb.with(exit);
                     }
                 }
                 Err(error) => {
-                    self.status = format!("Could not read scrcpy status: {error}");
+                    self.status = DeviceMessage::ScrcpyStatusFailed.with(error);
                     return;
                 }
             }
@@ -197,25 +197,29 @@ impl Mirror {
         }
         let Some(device) = device else {
             if self.status.is_empty() {
-                self.status = "Waiting for ADB".into();
+                self.status = DeviceMessage::WaitingForAdb.into();
             }
             return;
         };
         match spawn_mirror(device, scrcpy, adb, log) {
             Ok(child) => {
-                self.status = format!("scrcpy running (PID {})", child.id());
+                self.status = DeviceMessage::ScrcpyRunning.with(child.id());
                 self.child = Some((child, now));
             }
             Err(error) => self.failure(
                 now,
-                format!("Could not start {}: {error}", scrcpy.display()),
+                DeviceMessage::ScrcpyStartFailed
+                    .with(scrcpy.display())
+                    .with(error),
             ),
         }
     }
 
-    fn failure(&mut self, now: Instant, message: String) {
+    fn failure(&mut self, now: Instant, message: Text) {
         let delay = self.retry.fail(now);
-        self.status = format!("{message}; retry in {} s", delay.as_secs());
+        self.status = DeviceMessage::ScrcpyRetry
+            .with_text(message)
+            .with(delay.as_secs());
     }
 
     pub fn stop(&mut self) -> io::Result<()> {

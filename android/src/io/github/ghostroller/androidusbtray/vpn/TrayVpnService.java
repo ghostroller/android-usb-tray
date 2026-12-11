@@ -47,8 +47,8 @@ public final class TrayVpnService extends VpnService {
         session.vpn = this;
         everConnected = false;
         try {
-            startForeground(NOTIFICATION, notification("Connecting to the computer"));
-            Builder builder = new Builder().setSession("Android USB Tray").setBlocking(false)
+            startForeground(NOTIFICATION, notification(R.string.vpn_connecting));
+            Builder builder = new Builder().setSession(getString(R.string.vpn_session_name)).setBlocking(false)
                     .setMtu(0x4000).addAddress(VPN_ADDRESS, 32)
                     .addRoute("0.0.0.0", 0).addDnsServer("8.8.8.8");
             if (session.ipv6) {
@@ -81,7 +81,7 @@ public final class TrayVpnService extends VpnService {
         if (connected) {
             everConnected = true;
             session.state = "connected";
-            reportNotification("Connected to the computer");
+            reportNotification(R.string.vpn_connected);
             try {
                 reportVpnNetworkAsAvailable();
             } catch (RuntimeException failure) {
@@ -91,7 +91,7 @@ public final class TrayVpnService extends VpnService {
             session.stop("lost");
         } else if (everConnected) {
             session.state = "disconnected";
-            reportNotification("Tunnel disconnected. Waiting for the computer");
+            reportNotification(R.string.vpn_disconnected);
         }
     }
 
@@ -165,23 +165,23 @@ public final class TrayVpnService extends VpnService {
         stopForeground(true);
     }
 
-    private void reportNotification(String text) {
+    private void reportNotification(int textResource) {
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        manager.notify(NOTIFICATION, notification(text));
+        manager.notify(NOTIFICATION, notification(textResource));
     }
 
     @SuppressWarnings("deprecation")
-    private Notification notification(String text) {
+    private Notification notification(int textResource) {
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             manager.createNotificationChannel(new NotificationChannel(CHANNEL,
-                    "Android USB Tray VPN", NotificationManager.IMPORTANCE_LOW));
+                    getText(R.string.app_name), NotificationManager.IMPORTANCE_LOW));
             builder = new Notification.Builder(this, CHANNEL);
         } else {
             builder = new Notification.Builder(this);
         }
-        return builder.setContentTitle("Android USB Tray VPN").setContentText(text)
+        return builder.setContentTitle(getText(R.string.app_name)).setContentText(getText(textResource))
                 .setSmallIcon(android.R.drawable.ic_lock_lock).setOngoing(true).build();
     }
 }

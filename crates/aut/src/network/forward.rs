@@ -1,6 +1,7 @@
-use std::fmt;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
+
+use crate::i18n::{Text, network::NetworkMessage as Msg};
 
 #[cfg(windows)]
 #[path = "forward_windows.rs"]
@@ -41,46 +42,37 @@ pub(crate) enum ForwardStatus {
     AdapterDown,
     AddressPending,
     LinkReady,
-    ProbeFailed(String),
+    ProbeFailed(Text),
     Reachable {
-        method: &'static str,
+        method: Msg,
         system_route: Option<bool>,
     },
-    Error(String),
+    Error(Text),
 }
 
-impl fmt::Display for ForwardStatus {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let message = match self {
-            Self::WaitingForUsb => "Waiting for USB debugging to return",
-            Self::RequestPending => "Waiting for Android to switch to RNDIS",
-            Self::AdapterMissing => {
-                "Android RNDIS enabled; waiting for the Windows USB adapter (check the RNDIS driver)"
-            }
-            Self::AdapterDown => "Android RNDIS enabled; Windows USB adapter link is down",
-            Self::AddressPending => {
-                "Windows USB adapter detected; waiting for an IPv4 address and gateway"
-            }
-            Self::LinkReady => "Windows USB link ready; testing Internet access over USB",
-            Self::ProbeFailed(error) => {
-                return write!(f, "Windows USB link ready; Internet probe failed: {error}");
-            }
-            Self::Reachable {
+impl From<ForwardStatus> for Text {
+    fn from(status: ForwardStatus) -> Self {
+        match status {
+            ForwardStatus::WaitingForUsb => Msg::UsbDebuggingReturning.into(),
+            ForwardStatus::RequestPending => Msg::WaitingForRndis.into(),
+            ForwardStatus::AdapterMissing => Msg::WaitingForRndisAdapter.into(),
+            ForwardStatus::AdapterDown => Msg::RndisAdapterDown.into(),
+            ForwardStatus::AddressPending => Msg::WaitingForAdapterAddress.into(),
+            ForwardStatus::LinkReady => Msg::ProbingUsbInternet.into(),
+            ForwardStatus::ProbeFailed(error) => Msg::UsbInternetProbeFailed.with_text(error),
+            ForwardStatus::Reachable {
                 method,
                 system_route,
             } => {
                 let route = match system_route {
-                    Some(true) => "Windows normally reaches the probe address over USB",
-                    Some(false) => {
-                        "Windows normally reaches the probe address over another adapter"
-                    }
-                    None => "Windows route to the probe address is unknown",
+                    Some(true) => Msg::WindowsRouteOverUsb,
+                    Some(false) => Msg::WindowsRouteOverOtherAdapter,
+                    None => Msg::WindowsRouteUnknown,
                 };
-                return write!(f, "USB {method} probe passed. {route}");
+                Msg::UsbProbePassed.with_text(method).with_text(route)
             }
-            Self::Error(error) => return f.write_str(error),
-        };
-        f.write_str(message)
+            ForwardStatus::Error(error) => error,
+        }
     }
 }
 
@@ -145,10 +137,9 @@ impl Functions {
 
 fn get_functions(
     run_adb: &mut impl FnMut(&[&str]) -> Result<String, String>,
-) -> Result<Functions, String> {
-    let output = run_adb(&["shell", "svc", "usb", "getFunctions"])?;
-    Functions::parse(&output)
-        .ok_or_else(|| format!("Android USB function query returned {}", output.trim()))
+) -> Result<Functions, Text> {
+    let output = run_adb(&["shell", "svc", "usb", "getFunctions"]).map_err(Text::raw)?;
+    Functions::parse(&output).ok_or_else(|| Msg::UsbFunctionQueryOutput.with(output.trim()))
 }
 
 fn set_functions(
@@ -215,14 +206,14 @@ fn select_adapter(adapters: &[Adapter], previously_up: &[String]) -> AdapterStat
 
 struct ProbeResult {
     destination: Ipv4Addr,
-    method: &'static str,
+    method: Msg,
 }
 
 struct Probe {
     link: UsbLink,
     next: Instant,
     pending: Option<std::sync::mpsc::Receiver<std::io::Result<ProbeResult>>>,
-    result: Option<Result<ProbeResult, String>>,
+    result: Option<Result<ProbeResult, Text>>,
 }
 
 impl Probe {
@@ -238,9 +229,9 @@ impl Probe {
     fn poll(&mut self) -> ForwardStatus {
         if let Some(receiver) = &self.pending {
             let result = match receiver.try_recv() {
-                Ok(result) => Some(result.map_err(|error| error.to_string())),
+                Ok(result) => Some(result.map_err(Text::raw)),
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("probe worker exited".to_owned()))
+                    Some(Err(Msg::UsbProbeWorkerExited.into()))
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             };
@@ -267,7 +258,7 @@ impl Probe {
                 Ok(_) => self.pending = Some(receiver),
                 Err(error) => {
                     self.next = Instant::now() + PROBE_RETRY;
-                    self.result = Some(Err(error.to_string()));
+                    self.result = Some(Err(Text::raw(error)));
                 }
             }
         }
@@ -300,30 +291,28 @@ pub(crate) struct ForwardSession {
 impl ForwardSession {
     pub(crate) fn start(
         run_adb: impl FnMut(&[&str]) -> Result<String, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Text> {
         Self::start_with(run_adb, platform::adapters)
     }
 
     fn start_with(
         mut run_adb: impl FnMut(&[&str]) -> Result<String, String>,
         adapters: impl FnOnce() -> std::io::Result<Vec<Adapter>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Text> {
         let original = get_functions(&mut run_adb)
-            .map_err(|error| format!("Cannot read Android USB functions: {error}"))?;
+            .map_err(|error| Msg::ReadUsbFunctionsFailed.with_text(error))?;
         match original {
             Functions::Rndis | Functions::Ncm | Functions::RndisNcm => {
-                return Err("USB tethering is already enabled on Android; switch it off on the phone before starting an app-managed session".into());
+                return Err(Msg::TetheringAlreadyEnabled.into());
             }
             Functions::Other => {
-                return Err("The active Android USB function cannot be restored by this app; switch to charging or file transfer on the phone first".into());
+                return Err(Msg::CannotRestoreUsbFunction.into());
             }
             _ => {}
         }
 
         let previously_up = adapters()
-            .map_err(|error| {
-                format!("Cannot inspect existing Windows network interfaces: {error}")
-            })?
+            .map_err(|error| Msg::ExistingInterfacesInspectFailed.with(error))?
             .into_iter()
             .filter(|adapter| adapter.up)
             .map(|adapter| adapter.id)
@@ -384,11 +373,11 @@ impl ForwardSession {
                     return ForwardStatus::RequestPending;
                 }
                 let message = match result {
-                    Ok(_) => self.start_warning.clone().unwrap_or_else(|| {
-                        "Android did not enable RNDIS; check USB tethering in Android Settings"
-                            .into()
-                    }),
-                    Err(error) => format!("Cannot confirm Android USB functions: {error}"),
+                    Ok(_) => self
+                        .start_warning
+                        .as_deref()
+                        .map_or_else(|| Msg::AndroidDidNotEnableRndis.into(), Text::raw),
+                    Err(error) => Msg::ConfirmUsbFunctionsFailed.with_text(error),
                 };
                 return ForwardStatus::Error(message);
             }
@@ -398,10 +387,7 @@ impl ForwardSession {
                 AdapterState::Missing => ForwardStatus::AdapterMissing,
                 AdapterState::Down => ForwardStatus::AdapterDown,
                 AdapterState::AddressPending => ForwardStatus::AddressPending,
-                AdapterState::Ambiguous => ForwardStatus::Error(
-                    "Android RNDIS enabled; multiple Windows USB adapters match this session"
-                        .into(),
-                ),
+                AdapterState::Ambiguous => ForwardStatus::Error(Msg::AmbiguousRndisAdapters.into()),
                 AdapterState::Ready(link) => {
                     self.adapter_index = Some(link.index);
                     if self.probe.as_ref().is_none_or(|probe| probe.link != link) {
@@ -410,9 +396,7 @@ impl ForwardSession {
                     return self.probe.as_mut().expect("USB probe initialized").poll();
                 }
             },
-            Err(error) => {
-                ForwardStatus::Error(format!("Cannot inspect Windows USB adapter: {error}"))
-            }
+            Err(error) => ForwardStatus::Error(Msg::InspectRndisAdapterFailed.with(error)),
         };
         self.probe = None;
         status
@@ -423,9 +407,9 @@ impl ForwardSession {
     pub(crate) fn stop(
         &mut self,
         mut run_adb: impl FnMut(&[&str]) -> Result<String, String>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, Text> {
         let current = get_functions(&mut run_adb)
-            .map_err(|error| format!("Cannot verify Android USB cleanup: {error}"))?;
+            .map_err(|error| Msg::VerifyUsbCleanupFailed.with_text(error))?;
         if current != Functions::Rndis {
             if current == self.original && self.switching() {
                 return Ok(false);
@@ -434,12 +418,11 @@ impl ForwardSession {
                 current,
                 Functions::Ncm | Functions::RndisNcm | Functions::Other
             ) {
-                return Err("Android USB mode changed during tethering; stop USB tethering in Android Settings to finish cleanup".into());
+                return Err(Msg::UsbModeChangedDuringTethering.into());
             }
             if let (Some(started), Some(index)) = (self.restore_started, self.adapter_index) {
-                let adapters = platform::adapters().map_err(|error| {
-                    format!("Cannot verify Windows USB adapter cleanup: {error}")
-                })?;
+                let adapters = platform::adapters()
+                    .map_err(|error| Msg::VerifyRndisCleanupFailed.with(error))?;
                 if adapters
                     .iter()
                     .any(|adapter| adapter.index == index && adapter.up)
@@ -447,7 +430,7 @@ impl ForwardSession {
                     if started.elapsed() < USB_SETTLE {
                         return Ok(false);
                     }
-                    return Err("Android USB mode was restored; Windows still reports the USB adapter link as up".into());
+                    return Err(Msg::RndisStillUpAfterRestored.into());
                 }
             }
             self.restore_started = None;
@@ -463,8 +446,8 @@ impl ForwardSession {
             let detail = self
                 .restore_warning
                 .take()
-                .unwrap_or_else(|| "Android still reports RNDIS".into());
-            return Err(format!("Android USB mode was not restored: {detail}"));
+                .map_or_else(|| Msg::AndroidStillReportsRndis.into(), Text::raw);
+            return Err(Msg::UsbModeRestorationFailed.with_text(detail));
         }
         self.restore_started = Some(Instant::now());
         self.restore_warning = set_functions(&mut run_adb, self.original).err();
@@ -476,6 +459,23 @@ impl ForwardSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Locale;
+
+    #[test]
+    fn usb_probe_translates_both_method_and_route() {
+        let status = Text::from(ForwardStatus::Reachable {
+            method: Msg::ProbePublicDns,
+            system_route: Some(true),
+        });
+        assert_eq!(
+            status.localized(Locale::English),
+            "USB public DNS probe passed. Windows normally reaches the probe address over USB"
+        );
+        assert_eq!(
+            status.localized(Locale::SimplifiedChinese),
+            "USB 公共 DNS 探测已通过。Windows 默认通过 USB 访问探测地址"
+        );
+    }
 
     #[test]
     fn preserves_debug_authorization_when_restoring_charging() {

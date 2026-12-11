@@ -5,7 +5,7 @@
 AppId={{26207F81-7049-4B5D-B26D-95B43B89EF82}
 AppName={#ProductName}
 AppVersion={#ProductVersion}
-AppPublisher=Android USB Tray
+AppPublisher={#ProductName}
 AppPublisherURL=https://github.com/ghostroller/android-usb-tray
 DefaultDirName={userpf}\{#ProductName}
 DisableProgramGroupPage=yes
@@ -19,6 +19,12 @@ WizardStyle=modern
 OutputBaseFilename={#PackageName}-setup
 Compression=lzma2
 SolidCompression=yes
+LanguageDetectionMethod=uilanguage
+ShowLanguageDialog=yes
+
+[Languages]
+Name: en; MessagesFile: "compiler:Default.isl,..\i18n\installer\en.isl"
+Name: zh_CN; MessagesFile: "compiler:Languages\ChineseSimplified.isl,..\i18n\installer\zh-CN.isl"
 
 [Files]
 Source: "{#PayloadDir}\{#ProductExe}"; DestDir: "{app}"; Flags: ignoreversion
@@ -29,7 +35,7 @@ Source: "{#PayloadDir}\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignore
 Name: "{userprograms}\{#ProductName}"; Filename: "{app}\{#ProductExe}"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\{#ProductExe}"; Description: "Start {#ProductName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#ProductExe}"; Description: "{cm:StartProduct,{#ProductName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
@@ -91,14 +97,14 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not StopInstalledTray then
-    Result := 'Exit {#ProductName} from its tray menu, then try again.';
+    Result := ExpandConstant('{cm:ExitProductAndRetry,{#ProductName}}');
 end;
 
 function InitializeUninstall: Boolean;
 begin
   Result := StopInstalledTray;
   if not Result then
-    SuppressibleMsgBox('Exit {#ProductName} from its tray menu, then try again.',
+    SuppressibleMsgBox(ExpandConstant('{cm:ExitProductAndRetry,{#ProductName}}'),
       mbError, MB_OK, IDOK);
 end;
 
@@ -114,5 +120,5 @@ begin
      ((CompareText(Command, InstalledExe) = 0) or
       (CompareText(Copy(Command, 1, Length(InstalledExe) + 1), InstalledExe + ' ') = 0)) then
     if not RegDeleteValue(HKCU, RunKey, RunValue) then
-      Log('Could not remove the sign-in entry for this installation.');
+      Log(CustomMessage('SignInEntryRemovalFailed'));
 end;

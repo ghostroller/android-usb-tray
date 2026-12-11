@@ -2,11 +2,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::adb::{COMPANION_PACKAGE, install_companion};
+use crate::i18n::{Message, Text, devices::DeviceMessage};
 use crate::session::Backoff;
 
 const MIN_VERSION_CODE: u64 = 3;
-const UPGRADE_MESSAGE: &str =
-    "Install Android USB Tray VPN APK v0.1.1 or newer, then reconnect mirroring";
+const MIN_VERSION_NAME: &str = "v0.1.1";
 const CLASS: &str = "io.github.ghostroller.androidusbtray.vpn.ScreenGuard";
 const DIRECTORY_PREFIX: &str = "/data/local/tmp/android-usb-tray-screen-";
 const MIRROR_READY: Duration = Duration::from_secs(1);
@@ -18,13 +18,12 @@ const LEASE_EXPIRY_MARGIN: Duration = Duration::from_secs(10);
 
 type AdbResult = Result<String, String>;
 
-#[derive(Default)]
 pub struct ScreenGuard {
     active: Option<GuardRun>,
     attempted: Option<(u64, Instant)>,
     apk_path: Option<(u64, String)>,
     retry: Backoff,
-    status: String,
+    status: Text,
 }
 
 struct GuardRun {
@@ -48,13 +47,21 @@ enum RemoteStatus {
     Error(String),
 }
 
-impl ScreenGuard {
-    pub fn status(&self) -> &str {
-        if self.status.is_empty() {
-            "Off"
-        } else {
-            &self.status
+impl Default for ScreenGuard {
+    fn default() -> Self {
+        Self {
+            active: None,
+            attempted: None,
+            apk_path: None,
+            retry: Backoff::default(),
+            status: Message::Off.into(),
         }
+    }
+}
+
+impl ScreenGuard {
+    pub fn status(&self) -> &Text {
+        &self.status
     }
 
     pub fn active(&self) -> bool {
@@ -81,7 +88,7 @@ impl ScreenGuard {
     ) {
         let Some(transport) = transport else {
             if self.active() {
-                self.status = "USB unavailable; Android will attempt to restore its display".into();
+                self.status = DeviceMessage::ScreenGuardDisconnected.into();
             }
             return;
         };
@@ -102,7 +109,7 @@ impl ScreenGuard {
         }
 
         let Some(mirror_since) = mirror_since else {
-            self.status = "Off".into();
+            self.status = Message::Off.into();
             return;
         };
         let attempt = (transport, mirror_since);
@@ -110,7 +117,7 @@ impl ScreenGuard {
             return;
         }
         if now.duration_since(mirror_since) < MIRROR_READY {
-            self.status = "Waiting for scrcpy to start".into();
+            self.status = DeviceMessage::ScreenGuardWaitingForScrcpy.into();
             return;
         }
 
@@ -122,15 +129,16 @@ impl ScreenGuard {
                 match ensure_apk(&mut adb, apk) {
                     Ok(Some(path)) => {
                         self.apk_path = Some((transport, path));
-                        self.status = "Preparing Android screen guard".into();
+                        self.status = DeviceMessage::ScreenGuardPreparing.into();
                     }
                     Ok(None) => {
                         self.attempted = Some(attempt);
-                        self.status = UPGRADE_MESSAGE.into();
+                        self.status =
+                            DeviceMessage::ScreenGuardUpgradeNeeded.with(MIN_VERSION_NAME);
                     }
                     Err(error) => {
                         self.retry.fail(Instant::now());
-                        self.status = format!("Could not prepare screen guard: {error}");
+                        self.status = DeviceMessage::ScreenGuardPrepareFailed.with_text(error);
                     }
                 }
                 return;
@@ -160,8 +168,8 @@ impl ScreenGuard {
             dark_seen: false,
         });
         self.status = match launch {
-            Ok(_) => "Starting Android screen guard".into(),
-            Err(error) => format!("Screen guard launch unconfirmed: {error}"),
+            Ok(_) => DeviceMessage::ScreenGuardStarting.into(),
+            Err(error) => DeviceMessage::ScreenGuardLaunchUnconfirmed.with(error),
         };
     }
 
@@ -176,7 +184,9 @@ impl ScreenGuard {
             run.stopping = true;
         }
         let script = poll_script(&run.directory, run.stopping);
-        let status = shell(&mut adb, &script).and_then(|output| parse_status(&output));
+        let status = shell(&mut adb, &script)
+            .map_err(Text::raw)
+            .and_then(|output| parse_status(&output));
         run.next_poll = now
             + if run.stopping {
                 Duration::from_millis(250)
@@ -187,20 +197,20 @@ impl ScreenGuard {
         self.status = match status {
             Ok(RemoteStatus::Done) => {
                 self.active = None;
-                "Phone display restored".into()
+                DeviceMessage::PhoneDisplayRestored.into()
             }
             Ok(RemoteStatus::UpgradeNeeded) => {
                 self.active = None;
-                UPGRADE_MESSAGE.into()
+                DeviceMessage::ScreenGuardUpgradeNeeded.with(MIN_VERSION_NAME)
             }
             Ok(RemoteStatus::Error(reason)) => {
                 self.active = None;
                 if reason == "busy" && !stopping {
                     self.attempted = None;
                     self.retry.fail(now + MAX_RENEWAL_GAP);
-                    "Another screen guard owns the phone display; waiting for it to exit".into()
+                    DeviceMessage::ScreenGuardBusy.into()
                 } else {
-                    format!("Android screen guard ended: {reason}")
+                    DeviceMessage::ScreenGuardEnded.with(reason)
                 }
             }
             Ok(RemoteStatus::Missing) => {
@@ -208,9 +218,9 @@ impl ScreenGuard {
                 run.stopping = true;
                 if now.duration_since(run.last_renewal) >= LEASE_EXPIRY_MARGIN {
                     self.active = None;
-                    "Android screen guard directory missing".into()
+                    DeviceMessage::ScreenGuardDirectoryMissing.into()
                 } else {
-                    "Waiting for previous screen guard lease to expire".into()
+                    DeviceMessage::ScreenGuardLeasePending.into()
                 }
             }
             Ok(RemoteStatus::Starting)
@@ -221,23 +231,21 @@ impl ScreenGuard {
                 // The stop marker is in place and renewal ceased. Leave the unconfirmed
                 // directory alone; a delayed worker still needs to see the stop marker.
                 self.active = None;
-                "Android did not confirm screen guard startup".into()
+                DeviceMessage::ScreenGuardStartupUnconfirmed.into()
             }
             Ok(RemoteStatus::Starting | RemoteStatus::Dark) if run.stopping => {
-                "Waiting for Android to restore its display".into()
+                DeviceMessage::ScreenGuardRestoring.into()
             }
             Ok(RemoteStatus::Starting) => {
                 run.last_renewal = now;
-                "Starting Android screen guard".into()
+                DeviceMessage::ScreenGuardStarting.into()
             }
             Ok(RemoteStatus::Dark) => {
                 run.dark_seen = true;
                 run.last_renewal = now;
-                "Phone display dark".into()
+                DeviceMessage::PhoneDisplayDark.into()
             }
-            Err(error) => {
-                format!("Could not contact Android screen guard: {error}")
-            }
+            Err(error) => DeviceMessage::ScreenGuardContactFailed.with_text(error),
         };
     }
 }
@@ -245,7 +253,7 @@ impl ScreenGuard {
 fn ensure_apk(
     mut adb: impl FnMut(&[&str]) -> AdbResult,
     apk: &Path,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Text> {
     let list_args = [
         "shell",
         "pm",
@@ -256,12 +264,13 @@ fn ensure_apk(
         "current",
         COMPANION_PACKAGE,
     ];
-    let version = match companion_version(&adb(&list_args)?)? {
+    let output = adb(&list_args).map_err(Text::raw)?;
+    let version = match companion_version(&output)? {
         Some(version) => version,
         None => {
             install_companion(&mut adb, apk)?;
-            companion_version(&adb(&list_args)?)?
-                .ok_or("Android did not list the newly installed companion APK")?
+            let output = adb(&list_args).map_err(Text::raw)?;
+            companion_version(&output)?.ok_or(DeviceMessage::InstalledCompanionNotListed)?
         }
     };
     if version < MIN_VERSION_CODE {
@@ -274,11 +283,12 @@ fn ensure_apk(
         "--user",
         "current",
         COMPANION_PACKAGE,
-    ])?;
+    ])
+    .map_err(Text::raw)?;
     base_apk_path(&output).map(Some)
 }
 
-fn companion_version(output: &str) -> Result<Option<u64>, String> {
+fn companion_version(output: &str) -> Result<Option<u64>, Text> {
     let package = format!("package:{COMPANION_PACKAGE}");
     let mut version = None;
     for line in output.lines() {
@@ -290,24 +300,22 @@ fn companion_version(output: &str) -> Result<Option<u64>, String> {
             .next()
             .and_then(|field| field.strip_prefix("versionCode:"))
             .and_then(|code| code.parse().ok())
-            .ok_or("Android did not report a valid companion version code")?;
+            .ok_or(DeviceMessage::InvalidVersionCode)?;
         if version.replace(code).is_some() {
-            return Err("Android reported multiple installed companion versions".into());
+            return Err(DeviceMessage::MultipleCompanionVersions.into());
         }
     }
     Ok(version)
 }
 
-fn base_apk_path(output: &str) -> AdbResult {
+fn base_apk_path(output: &str) -> Result<String, Text> {
     let mut paths = output
         .lines()
         .filter_map(|line| line.trim().strip_prefix("package:"))
         .filter(|path| path.ends_with("/base.apk"));
-    let path = paths
-        .next()
-        .ok_or("Android did not return a companion base APK path")?;
+    let path = paths.next().ok_or(DeviceMessage::CompanionApkPathMissing)?;
     if paths.next().is_some() || !safe_apk_path(path) {
-        return Err("Android returned an ambiguous or unsupported companion APK path".into());
+        return Err(DeviceMessage::CompanionApkPathInvalid.into());
     }
     Ok(path.to_owned())
 }
@@ -325,10 +333,10 @@ fn safe_apk_path(path: &str) -> bool {
         })
 }
 
-fn new_directory() -> AdbResult {
+fn new_directory() -> Result<String, Text> {
     let mut random = [0; 16];
     getrandom::fill(&mut random)
-        .map_err(|error| format!("Cannot create a unique screen guard lease: {error}"))?;
+        .map_err(|error| DeviceMessage::ScreenGuardLeaseFailed.with(error))?;
     let token = u128::from_be_bytes(random);
     Ok(format!("{DIRECTORY_PREFIX}{token:032x}"))
 }
@@ -365,11 +373,11 @@ fn poll_script(directory: &str, stopping: bool) -> String {
     )
 }
 
-fn parse_status(output: &str) -> Result<RemoteStatus, String> {
+fn parse_status(output: &str) -> Result<RemoteStatus, Text> {
     let state = output
         .trim()
         .strip_prefix("usb-tray-screen:")
-        .ok_or("Android returned no screen guard status")?;
+        .ok_or(DeviceMessage::ScreenGuardStatusMissing)?;
     match state {
         "starting" => Ok(RemoteStatus::Starting),
         "dark" => Ok(RemoteStatus::Dark),
@@ -386,7 +394,7 @@ fn parse_status(output: &str) -> Result<RemoteStatus, String> {
         {
             Ok(RemoteStatus::Error(state["error:".len()..].to_owned()))
         }
-        _ => Err("Android returned an invalid screen guard status".into()),
+        _ => Err(DeviceMessage::ScreenGuardStatusInvalid.into()),
     }
 }
 
@@ -456,7 +464,7 @@ mod tests {
             Ok(String::new())
         });
         assert!(guard.active());
-        assert_eq!(guard.status(), "Starting Android screen guard");
+        assert_eq!(guard.status().to_string(), "Starting Android screen guard");
     }
 
     #[test]
@@ -475,7 +483,7 @@ mod tests {
             assert!(command(args).contains("touch \"$d/lease\""));
             Ok("usb-tray-screen:dark\n".into())
         });
-        assert_eq!(guard.status(), "Phone display dark");
+        assert_eq!(guard.status().to_string(), "Phone display dark");
         guard.tick(
             dark_on + Duration::from_secs(1),
             None,
@@ -496,7 +504,7 @@ mod tests {
             Ok("usb-tray-screen:done\n".into())
         });
         assert!(!guard.active());
-        assert_eq!(guard.status(), "Phone display restored");
+        assert_eq!(guard.status().to_string(), "Phone display restored");
     }
 
     #[test]
@@ -555,13 +563,43 @@ mod tests {
             Ok(format!("package:{COMPANION_PACKAGE} versionCode:2"))
         });
         assert!(!guard.active());
-        assert_eq!(guard.status(), UPGRADE_MESSAGE);
+        assert_eq!(
+            guard.status().to_string(),
+            "Install Android USB Tray VPN APK v0.1.1 or newer, then reconnect mirroring"
+        );
+        assert_eq!(
+            guard
+                .status()
+                .localized(crate::i18n::Locale::SimplifiedChinese),
+            "请安装 Android USB 托盘 VPN APK v0.1.1 或更新版本，然后重新投屏"
+        );
         guard.tick(
             time + MIRROR_READY + HEARTBEAT,
             Some(10),
             Some(time),
             apk,
             |_| panic!("old APK must await explicit restart after upgrade"),
+        );
+    }
+
+    #[test]
+    fn missing_companion_formats_both_levels_of_the_status() {
+        let time = Instant::now() + MIRROR_READY;
+        let directory = tempfile::tempdir().unwrap();
+        let apk = directory.path().join("missing.apk");
+        let mut guard = ScreenGuard::default();
+        guard.tick(time, Some(10), Some(time - MIRROR_READY), &apk, |args| {
+            assert_eq!(&args[..4], ["shell", "pm", "list", "packages"]);
+            Ok(String::new())
+        });
+        assert_eq!(
+            guard
+                .status()
+                .localized(crate::i18n::Locale::SimplifiedChinese),
+            format!(
+                "无法准备暗屏助手：请下载 Android USB 托盘 VPN APK 并配置它的路径（{}）",
+                apk.display()
+            )
         );
     }
 
@@ -576,7 +614,7 @@ mod tests {
             Ok("usb-tray-screen:upgrade".into())
         });
         assert!(!guard.active());
-        assert!(guard.status().contains("v0.1.1"));
+        assert!(guard.status().to_string().contains("v0.1.1"));
         guard.tick(
             time + MIRROR_READY + HEARTBEAT,
             Some(10),
@@ -588,19 +626,16 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_apk_paths_and_ambiguous_status() {
-        assert_eq!(
-            installed_apk(&[
-                "shell",
-                "pm",
-                "path",
-                "--user",
-                "current",
-                COMPANION_PACKAGE
-            ])
-            .and_then(|output| base_apk_path(&output))
-            .unwrap(),
-            BASE_APK
-        );
+        let output = installed_apk(&[
+            "shell",
+            "pm",
+            "path",
+            "--user",
+            "current",
+            COMPANION_PACKAGE,
+        ])
+        .unwrap();
+        assert_eq!(base_apk_path(&output).unwrap(), BASE_APK);
         for invalid in [
             "package:/data/app/../base.apk",
             "package:/data/app/abc'/base.apk",
