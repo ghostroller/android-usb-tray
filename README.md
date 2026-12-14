@@ -75,7 +75,7 @@ pwsh -File .\packaging\build-windows.ps1
 
 ## 投屏期间熄屏
 
-默认保持手机屏幕行为。需要熄灭手机物理屏幕并继续投屏时，可勾选托盘的 **Keep phone screen dark while mirroring**，或设置 `dark_screen_while_mirroring = true`。此功能需要 Android USB Tray VPN APK v0.1.1 或更新版本。缺少客户端时 AUT 会使用 `apk_path` 安装，已有旧版时请先升级。单独启用熄屏功能无需连接 VPN。
+默认保持手机屏幕行为。需要熄灭手机物理屏幕并继续投屏时，可勾选托盘的 **Keep phone screen dark while mirroring**，或设置 `dark_screen_while_mirroring = true`。此功能需要 Android USB Tray VPN APK v0.1.2 或更新版本。缺少客户端时 AUT 会使用 `apk_path` 安装，已有旧版时请先升级。单独启用熄屏功能无需连接 VPN。
 
 手机端助手需要支持硬件亮度控制的物理屏幕。它在投屏时暂时调暗屏幕，并在停止投屏、取消该选项或拔掉 USB 时尝试恢复原亮度。此过程不会要求 Android 进入休眠或锁屏。恢复后仍遵循手机本身的屏幕与锁定状态。拔线时由手机独立检测 USB 状态，电脑意外退出时由助手超时恢复。托盘的 **Phone display** 状态和日志会显示助手的启动和恢复结果。
 

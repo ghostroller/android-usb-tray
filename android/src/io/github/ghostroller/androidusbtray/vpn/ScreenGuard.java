@@ -23,6 +23,7 @@ public final class ScreenGuard {
     private static final File DISPLAY_LOCK = new File("/data/local/tmp/android-usb-tray-screen.lock");
     private static final int SHELL_UID = 2000;
     private static final float BACKLIGHT_OFF = -1f;
+    private static final int DISPLAY_OFF = 0;
     private static final int DISPLAY_NORMAL = 2;
     private static final long POLL_MILLIS = 100;
     private static final long LEASE_MILLIS = 8000;
@@ -109,9 +110,10 @@ public final class ScreenGuard {
             if (!physicallyDetached && !stopFile.exists() && leaseIsCurrent()) {
                 errorCode = "status-failed";
                 publishStatus(directory, "dark");
-                errorCode = "usb-state";
+                boolean wasInteractive = true;
                 while (true) {
                     SystemClock.sleep(POLL_MILLIS);
+                    errorCode = "usb-state";
                     if (!usb.isConnected(portId)) {
                         physicallyDetached = true;
                         break;
@@ -119,6 +121,15 @@ public final class ScreenGuard {
                     if (stopFile.exists() || !leaseIsCurrent()) {
                         break;
                     }
+                    // Android can change panel power mode when entering or leaving sleep.
+                    // Leave its sleep transition alone and blank the panel again on wake.
+                    errorCode = "display-off";
+                    boolean interactive = display.displayIsInteractive();
+                    if (interactive && !wasInteractive) {
+                        display.blank();
+                        log("backlight-off-after-wake");
+                    }
+                    wasInteractive = interactive;
                 }
             }
             log(physicallyDetached ? "physical-detach" : "lease-ended");
@@ -242,7 +253,7 @@ public final class ScreenGuard {
         private final float initialBrightness;
 
         PhysicalDisplay() throws ReflectiveOperationException {
-            // Direct SurfaceControl brightness affects the panel while keeping display capture active.
+            // Direct SurfaceControl calls affect the panel while keeping display capture active.
             Class<?> surface = Class.forName("android.view.SurfaceControl");
             Class<?> displayApi = Build.VERSION.SDK_INT >= 34 ? displayControl() : surface;
             long[] displays = (long[]) displayApi.getMethod("getPhysicalDisplayIds").invoke(null);
@@ -298,6 +309,8 @@ public final class ScreenGuard {
                 throw new IllegalStateException("Display is no longer interactive");
             }
             setBacklight(BACKLIGHT_OFF);
+            // A later framework brightness update must not light the physical panel.
+            setPanelPowerMode(DISPLAY_OFF);
         }
 
         void restore(boolean physicallyDetached) throws ReflectiveOperationException {
@@ -317,9 +330,7 @@ public final class ScreenGuard {
                 return;
             }
             try {
-                if (Boolean.FALSE.equals(setPowerMode.invoke(null, token, DISPLAY_NORMAL))) {
-                    throw new IllegalStateException("Physical display rejected normal power mode");
-                }
+                setPanelPowerMode(DISPLAY_NORMAL);
                 log("display-normal");
             } finally {
                 setBacklight(restoreBrightness);
@@ -342,6 +353,12 @@ public final class ScreenGuard {
 
         private boolean displayIsInteractive() throws ReflectiveOperationException {
             return Boolean.TRUE.equals(isInteractive.invoke(powerManager));
+        }
+
+        private void setPanelPowerMode(int mode) throws ReflectiveOperationException {
+            if (Boolean.FALSE.equals(setPowerMode.invoke(null, token, mode))) {
+                throw new IllegalStateException("Physical display rejected power mode " + mode);
+            }
         }
 
         private void setBacklight(float brightness) throws ReflectiveOperationException {

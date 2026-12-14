@@ -5,8 +5,8 @@ use crate::adb::{COMPANION_PACKAGE, install_companion};
 use crate::i18n::{Message, Text, devices::DeviceMessage};
 use crate::session::Backoff;
 
-const MIN_VERSION_CODE: u64 = 3;
-const MIN_VERSION_NAME: &str = "v0.1.1";
+const MIN_VERSION_CODE: u64 = 4;
+const MIN_VERSION_NAME: &str = "v0.1.2";
 const CLASS: &str = "io.github.ghostroller.androidusbtray.vpn.ScreenGuard";
 const DIRECTORY_PREFIX: &str = "/data/local/tmp/android-usb-tray-screen-";
 const MIRROR_READY: Duration = Duration::from_secs(1);
@@ -560,18 +560,18 @@ mod tests {
         let mut guard = ScreenGuard::default();
         guard.tick(time + MIRROR_READY, Some(10), Some(time), apk, |args| {
             assert_eq!(&args[..4], ["shell", "pm", "list", "packages"]);
-            Ok(format!("package:{COMPANION_PACKAGE} versionCode:2"))
+            Ok(format!("package:{COMPANION_PACKAGE} versionCode:3"))
         });
         assert!(!guard.active());
         assert_eq!(
             guard.status().to_string(),
-            "Install Android USB Tray VPN APK v0.1.1 or newer, then reconnect mirroring"
+            "Install Android USB Tray VPN APK v0.1.2 or newer, then reconnect mirroring"
         );
         assert_eq!(
             guard
                 .status()
                 .localized(crate::i18n::Locale::SimplifiedChinese),
-            "请安装 Android USB 托盘 VPN APK v0.1.1 或更新版本，然后重新投屏"
+            "请安装 Android USB 托盘 VPN APK v0.1.2 或更新版本，然后重新投屏"
         );
         guard.tick(
             time + MIRROR_READY + HEARTBEAT,
@@ -614,7 +614,7 @@ mod tests {
             Ok("usb-tray-screen:upgrade".into())
         });
         assert!(!guard.active());
-        assert!(guard.status().to_string().contains("v0.1.1"));
+        assert!(guard.status().to_string().contains("v0.1.2"));
         guard.tick(
             time + MIRROR_READY + HEARTBEAT,
             Some(10),
