@@ -52,6 +52,7 @@ pwsh -File .\android\build-apk.ps1 -Test
 # adb_path = 'D:\Tools\android-platform-tools\adb.exe'
 # scrcpy_path = 'D:\Tools\scrcpy\scrcpy.exe'
 auto_mirror = true
+scrcpy_keyboard = "sdk" # sdk 或 uhid
 dark_screen_while_mirroring = false
 auto_share = false
 sharing_mode = "off" # off、computer_to_phone 或 phone_to_computer
@@ -60,6 +61,8 @@ enable_ipv6 = false
 poll_interval_ms = 1000
 disconnect_grace_ms = 2500
 ```
+
+将 `scrcpy_keyboard` 设为 `"uhid"` 并重启 AUT，可让 scrcpy 模拟 Android 的物理键盘，适合在手机上通过输入法输入。`"sdk"` 使用 scrcpy 的默认键盘模式。 [scrcpy 键盘模式](https://github.com/Genymobile/scrcpy/blob/master/doc/keyboard.md)
 
 设备识别读取 `adb track-devices --proto-text` 的连接类型。ADB 查询错误暂停自动动作并退避，ADB 暂时离线保留会话，连续观测到 USB transport 缺失后回收资源。若首次重见同一序列号时 transport 已更换，会建立新会话。应用发起的 USB 功能切换有独立的重枚举窗口。轮询仍可能错过两次快照之间发生且未改变 transport 的变化。 [ADB 设备状态协议](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/proto/adb_host.proto)
 

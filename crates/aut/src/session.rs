@@ -1,10 +1,11 @@
 use crate::adb::{Device, State};
+use crate::config::ScrcpyKeyboard;
 use crate::i18n::{Message, Text, devices::DeviceMessage};
 use crate::process::{ManagedChild, quiet_command};
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const USB_SWITCH_GRACE: Duration = Duration::from_secs(20);
@@ -112,6 +113,7 @@ impl Backoff {
 
 pub struct Mirror {
     pub wanted: bool,
+    keyboard: ScrcpyKeyboard,
     restart: bool,
     retry: Backoff,
     child: Option<(ManagedChild, Instant)>,
@@ -119,9 +121,10 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn new(wanted: bool) -> Self {
+    pub fn new(wanted: bool, keyboard: ScrcpyKeyboard) -> Self {
         Self {
             wanted,
+            keyboard,
             restart: false,
             retry: Backoff::default(),
             child: None,
@@ -201,7 +204,7 @@ impl Mirror {
             }
             return;
         };
-        match spawn_mirror(device, scrcpy, adb, log) {
+        match spawn_mirror(device, scrcpy, adb, self.keyboard, log) {
             Ok(child) => {
                 self.status = DeviceMessage::ScrcpyRunning.with(child.id());
                 self.child = Some((child, now));
@@ -235,15 +238,23 @@ fn spawn_mirror(
     device: &Device,
     scrcpy: &Path,
     adb: &Path,
+    keyboard: ScrcpyKeyboard,
     log: &File,
 ) -> io::Result<ManagedChild> {
     ManagedChild::spawn(
-        quiet_command(scrcpy)
-            .args(["--serial", &device.serial])
-            .env("ADB", adb)
+        mirror_command(device, scrcpy, adb, keyboard)
             .stdout(Stdio::from(log.try_clone()?))
             .stderr(Stdio::from(log.try_clone()?)),
     )
+}
+
+fn mirror_command(device: &Device, scrcpy: &Path, adb: &Path, keyboard: ScrcpyKeyboard) -> Command {
+    let mut command = quiet_command(scrcpy);
+    command.args(["--serial", &device.serial]).env("ADB", adb);
+    if keyboard == ScrcpyKeyboard::Uhid {
+        command.arg("--keyboard=uhid");
+    }
+    command
 }
 
 #[cfg(test)]
@@ -257,6 +268,33 @@ mod tests {
             id,
             state,
             ..Device::default()
+        }
+    }
+
+    #[test]
+    fn builds_scrcpy_command_with_the_configured_keyboard() {
+        use crate::config::Config;
+
+        let phone = device(7, State::Online);
+        for (settings, expected) in [
+            ("", &["--serial", "phone"][..]),
+            (
+                "scrcpy_keyboard = 'uhid'",
+                &["--serial", "phone", "--keyboard=uhid"][..],
+            ),
+        ] {
+            let config: Config = toml::from_str(settings).unwrap();
+            let command = mirror_command(
+                &phone,
+                Path::new("scrcpy"),
+                Path::new("adb"),
+                config.scrcpy_keyboard,
+            );
+            let args: Vec<_> = command
+                .get_args()
+                .map(|arg| arg.to_str().unwrap())
+                .collect();
+            assert_eq!(args, expected);
         }
     }
 

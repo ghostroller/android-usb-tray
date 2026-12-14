@@ -27,12 +27,21 @@ impl SharingMode {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrcpyKeyboard {
+    #[default]
+    Sdk,
+    Uhid,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub language: LanguagePreference,
     pub adb_path: PathBuf,
     pub scrcpy_path: PathBuf,
+    pub scrcpy_keyboard: ScrcpyKeyboard,
     #[serde(rename = "relay_path", skip_serializing)]
     _legacy_relay_path: Option<PathBuf>,
     pub apk_path: PathBuf,
@@ -54,6 +63,7 @@ impl Default for Config {
             language: LanguagePreference::Auto,
             adb_path: "adb".into(),
             scrcpy_path: "scrcpy".into(),
+            scrcpy_keyboard: ScrcpyKeyboard::default(),
             _legacy_relay_path: None,
             apk_path: "android-usb-tray-vpn.apk".into(),
             relay_port: 31416,
@@ -176,6 +186,7 @@ mod tests {
         Config::default().save(&path).unwrap();
         let mut config = Config::load(&path, Locale::English).unwrap();
         config.language = LanguagePreference::ZhCn;
+        config.scrcpy_keyboard = ScrcpyKeyboard::Uhid;
         config.auto_mirror = false;
         config.dark_screen_while_mirroring = true;
         config.enable_ipv6 = true;
@@ -185,6 +196,7 @@ mod tests {
 
         let saved = Config::load(&path, Locale::English).unwrap();
         assert_eq!(saved.language, LanguagePreference::ZhCn);
+        assert_eq!(saved.scrcpy_keyboard, ScrcpyKeyboard::Uhid);
         assert!(!saved.auto_mirror);
         assert!(saved.dark_screen_while_mirroring);
         assert!(saved.enable_ipv6);

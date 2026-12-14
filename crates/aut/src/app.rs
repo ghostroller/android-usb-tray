@@ -228,7 +228,7 @@ impl Runtime {
         self.session = Some(Session {
             number: self.serial_counter,
             connection: Connection::new(device.clone()),
-            mirror: Mirror::new(app.config.auto_mirror),
+            mirror: Mirror::new(app.config.auto_mirror, app.config.scrcpy_keyboard),
             screen_guard: self
                 .retired_screen_guards
                 .remove(&device.serial)
