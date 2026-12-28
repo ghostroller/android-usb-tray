@@ -24,7 +24,11 @@ ShowLanguageDialog=yes
 
 [Languages]
 Name: en; MessagesFile: "compiler:Default.isl,..\i18n\installer\en.isl"
+#if FileExists(CompilerPath + "Languages\ChineseSimplified.isl")
 Name: zh_CN; MessagesFile: "compiler:Languages\ChineseSimplified.isl,..\i18n\installer\zh-CN.isl"
+#else
+  #pragma warning "ChineseSimplified.isl is unavailable. Building the installer in English only."
+#endif
 
 [Files]
 Source: "{#PayloadDir}\{#ProductExe}"; DestDir: "{app}"; Flags: ignoreversion
