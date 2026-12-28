@@ -18,7 +18,7 @@ Add `-Test` to run the host packet framing tests before packaging.
 
 The build writes `android/out/android-usb-tray-vpn.apk`. Put it beside the Tray's configuration file or set the Tray's `apk_path` to its location. The build uses `out/debug.keystore` by default and reuses that file on subsequent builds on the same machine.
 
-The [Windows CI workflow](../.github/workflows/windows-ci.yml) uploads a debug-signed `android-usb-tray-vpn-debug` artifact for testing and uses the same APK in its Windows test packages. Each run generates a temporary test key. Upgrades require the installed APK's signing key. To switch signing identities, uninstall the installed copy, install the replacement and grant VPN consent again.
+The [Windows CI workflow](../.github/workflows/windows-ci.yml) uploads a debug-signed `android-usb-tray-vpn-debug` artifact for testing and uses the same APK in its Windows test packages. Each run generates a temporary test key.
 
 ## Sign with an existing key
 
@@ -28,9 +28,7 @@ Keep the existing release keystore on the signing machine outside the checkout. 
 powershell -ExecutionPolicy Bypass -File .\android\build-apk.ps1 -SigningKeystore C:\signing\tray.p12 -SigningAlias tray
 ```
 
-The APK distributed with the Windows v0.1.1 release is v0.1.2 (version code 4) and uses a new release signing key. To migrate from the old signing identity, disconnect the VPN, uninstall the old Android USB Tray VPN app, install the new APK and grant VPN consent again. Uninstalling clears that app's local data. Ordinary USB mirroring does not require this APK.
-
-Use the same signing key for subsequent distributed upgrades and increment `versionCode` for each new APK version.
+Windows v0.1.1 includes the companion APK v0.1.2 (version code 4). Use the same signing key for subsequent releases and increment `versionCode` for each new APK version.
 
 ## Session behavior
 

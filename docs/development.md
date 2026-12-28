@@ -53,7 +53,7 @@ pwsh -File .\packaging\build-windows.ps1
 
 ## 正式签名与打包
 
-Windows v0.1.1 随附的 Android APK 为 v0.1.2（`versionCode = 4`），从该发行包起启用新的正式签名密钥。后续 APK 升级应保持同一包名和签名身份，并递增 [AndroidManifest.xml](../android/AndroidManifest.xml) 中的 `versionCode`。
+Windows v0.1.1 随附的 Android APK 为 v0.1.2（`versionCode = 4`）。后续发布 APK 时应保持同一包名和签名身份，并递增 [AndroidManifest.xml](../android/AndroidManifest.xml) 中的 `versionCode`。
 
 1. 在本地签名机上使用仓库之外的正式密钥库。通过构建环境提供 `ANDROID_TRAY_KEYSTORE_PASSWORD`，密钥密码不同时另设 `ANDROID_TRAY_KEY_PASSWORD`。不要把密钥库、密码或私有路径写进仓库、命令历史或 CI 日志。
 2. 依照 [Android 签名说明](../android/README.md)设置本地变量 `$keystore` 和 `$alias`，分别指向密钥库及其签名别名，然后构建 APK。
@@ -68,7 +68,7 @@ Windows v0.1.1 随附的 Android APK 为 v0.1.2（`versionCode = 4`），从该�
    pwsh -File .\packaging\build-windows.ps1 -ReleasePackage -ApkPath .\android\out\android-usb-tray-vpn.apk
    ```
 
-`-ReleasePackage` 要求明确传入 `-ApkPath`，并去掉发布文件名中的 `-debug`。APK 签名由前一步完成。手机上如已安装旧签名或调试签名的客户端，需先断开 VPN，卸载旧客户端，再安装新 APK 并重新授权。卸载会清除该客户端的本地数据。
+`-ReleasePackage` 要求明确传入 `-ApkPath`，并去掉发布文件名中的 `-debug`。APK 签名由前一步完成。
 
 ## 持续集成与安装测试
 
