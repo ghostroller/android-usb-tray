@@ -334,6 +334,23 @@ fn menu_label(label: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::UI::HiDpi as dpi;
+
+    #[test]
+    fn tray_manifest_enables_per_monitor_menu_scaling() {
+        // The binary's test harness links the same manifest as the tray.
+        let v2 = dpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        let expected = if unsafe { dpi::IsValidDpiAwarenessContext(v2) } != 0 {
+            v2
+        } else {
+            dpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE
+        };
+        let actual = unsafe { dpi::GetThreadDpiAwarenessContext() };
+        assert_ne!(
+            unsafe { dpi::AreDpiAwarenessContextsEqual(actual, expected) },
+            0
+        );
+    }
 
     fn label_at(menu: &Menu, index: u32) -> String {
         let mut buffer = [0; 128];

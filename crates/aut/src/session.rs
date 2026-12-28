@@ -8,6 +8,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod windows;
+
 pub const USB_SWITCH_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -241,11 +244,23 @@ fn spawn_mirror(
     keyboard: ScrcpyKeyboard,
     log: &File,
 ) -> io::Result<ManagedChild> {
-    ManagedChild::spawn(
-        mirror_command(device, scrcpy, adb, keyboard)
-            .stdout(Stdio::from(log.try_clone()?))
-            .stderr(Stdio::from(log.try_clone()?)),
-    )
+    let launch = |program: &Path| {
+        ManagedChild::spawn(
+            mirror_command(device, program, adb, keyboard)
+                .stdout(Stdio::from(log.try_clone()?))
+                .stderr(Stdio::from(log.try_clone()?)),
+        )
+    };
+    let result = launch(scrcpy);
+    // A long-running tray can predate the user's PATH update.
+    #[cfg(windows)]
+    if let Err(error) = &result
+        && error.kind() == io::ErrorKind::NotFound
+        && let Some(program) = windows::find_scrcpy(scrcpy)
+    {
+        return launch(&program);
+    }
+    result
 }
 
 fn mirror_command(device: &Device, scrcpy: &Path, adb: &Path, keyboard: ScrcpyKeyboard) -> Command {
