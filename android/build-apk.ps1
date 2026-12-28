@@ -82,11 +82,13 @@ try {
     Copy-Item -LiteralPath $androidJar -Destination $compileJar
     $assets = Join-Path $stage 'assets'
     $licenses = New-Item -ItemType Directory -Path (Join-Path $assets 'licenses')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $licenses.FullName 'android-usb-tray.txt')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../NOTICE') -Destination (Join-Path $licenses.FullName 'NOTICE.txt')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE-gnirehtet') -Destination (Join-Path $licenses.FullName 'gnirehtet.txt')
 
     Invoke-BuildTool $aapt @('compile', '--dir', $resources, '-o', $compiledResources)
     Invoke-BuildTool $aapt @('link', '-I', $androidJar, '--manifest', (Join-Path $PSScriptRoot 'AndroidManifest.xml'),
-        '--java', $generated, '-A', $assets, '-o', $unsigned, $compiledResources)
+        '--java', $generated, '-o', $unsigned, $compiledResources)
     $sources = @(Get-ChildItem -LiteralPath @((Join-Path $PSScriptRoot 'src'), $generated) -Filter '*.java' -File -Recurse |
         ForEach-Object FullName)
     Invoke-BuildTool $javac (@('--release', '8', '-encoding', 'UTF-8', '-cp', $compileJar, '-d', $classes) + $sources)
@@ -103,7 +105,8 @@ try {
     }
     Invoke-BuildTool $jar @('--create', '--file', $archive, '-C', $classes, '.')
     Invoke-BuildTool $java @('-cp', (Join-Path $tools 'lib/d8.jar'), 'com.android.tools.r8.D8', '--lib', $androidJar, '--min-api', '21', '--output', $dex, $archive)
-    Invoke-BuildTool $jar @('--update', '--file', $unsigned, '-C', $dex, 'classes.dex')
+    # jar writes portable ZIP separators for the nested license paths on Windows.
+    Invoke-BuildTool $jar @('--update', '--file', $unsigned, '-C', $dex, 'classes.dex', '-C', $stage, 'assets')
     Invoke-BuildTool (Join-Path $tools 'zipalign.exe') @('-f', '4', $unsigned, $aligned)
     $signer = @('-jar', (Join-Path $tools 'lib/apksigner.jar'))
     Invoke-BuildTool $java ($signer + @('sign') + $signing + @('--out', $signed, $aligned))

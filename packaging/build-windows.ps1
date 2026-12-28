@@ -32,7 +32,7 @@ $target = 'x86_64-pc-windows-msvc'
 
 Push-Location -LiteralPath $repo
 try {
-    $metadataJson = cargo metadata --no-deps --locked --format-version 1
+    $metadataJson = cargo metadata --locked --format-version 1 --filter-platform $target
     if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed (exit $LASTEXITCODE)." }
     $metadata = $metadataJson | ConvertFrom-Json
     $version = ($metadata.packages | Where-Object name -eq 'android-usb-tray').version
@@ -55,8 +55,34 @@ try {
     $exe = Join-Path $metadata.target_directory "$target/release/android-usb-tray.exe"
     Copy-Item -LiteralPath $exe -Destination $payload.FullName
     Copy-Item -LiteralPath $ApkPath -Destination (Join-Path $payload.FullName 'android-usb-tray-vpn.apk')
+    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $licenses.FullName 'android-usb-tray.txt')
+    Copy-Item -LiteralPath (Join-Path $repo 'NOTICE') -Destination (Join-Path $licenses.FullName 'NOTICE.txt')
     Copy-Item -LiteralPath (Join-Path $repo 'crates/relay/LICENSE') -Destination (Join-Path $licenses.FullName 'gnirehtet-relay.txt')
     Copy-Item -LiteralPath (Join-Path $repo 'android/LICENSE-gnirehtet') -Destination (Join-Path $licenses.FullName 'gnirehtet-android.txt')
+
+    # Include build-time and optional crates resolved for the Windows target too.
+    $notices = foreach ($pkg in $metadata.packages | Where-Object source) {
+        $files = Get-ChildItem -File -LiteralPath (Split-Path -Parent $pkg.manifest_path)
+        $mit = $files | Where-Object Name -eq 'LICENSE-MIT'
+        if ($pkg.license -eq 'MIT' -and !$mit) {
+            $mit = $files | Where-Object Name -eq 'LICENSE'
+        }
+        $unicode = $files | Where-Object Name -eq 'LICENSE-UNICODE'
+        $reviewed = @('MIT', 'MIT OR Apache-2.0', 'Apache-2.0 OR MIT', 'Unlicense OR MIT',
+            'BSD-2-Clause OR Apache-2.0 OR MIT', '(MIT OR Apache-2.0) AND Unicode-3.0')
+        if (!$mit -or $pkg.license -notin $reviewed -or ($pkg.license -match 'Unicode' -and !$unicode)) {
+            throw "Review the license for $($pkg.name) $($pkg.version) before packaging."
+        }
+        "===== $($pkg.name) $($pkg.version) ====="
+        foreach ($file in @($mit, $unicode, ($files | Where-Object Name -eq 'COPYRIGHT'))) {
+            if ($file) { Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 }
+        }
+    }
+    Set-Content -LiteralPath (Join-Path $licenses.FullName 'rust-dependencies.txt') -Value $notices -Encoding UTF8
+    $stdlib = Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'
+    if (Test-Path -LiteralPath $stdlib) {
+        Copy-Item -LiteralPath $stdlib -Destination (Join-Path $licenses.FullName 'rust-stdlib.html')
+    }
 
     & $InnoSetup "/DProductVersion=$version" "/DPackageName=$name" "/DPayloadDir=$($payload.FullName)" `
         "/O$($stage.FullName)" (Join-Path $PSScriptRoot 'android-usb-tray.iss')

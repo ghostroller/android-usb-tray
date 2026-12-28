@@ -1,3 +1,4 @@
+# Modified for Android USB Tray to package the gnirehtet relay as a workspace library.
 [package]
 name = "gnirehtet-relay"
 version = "2.5.1"

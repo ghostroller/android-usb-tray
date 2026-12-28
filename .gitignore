@@ -1,1 +1,6 @@
 /target/
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.dpapi

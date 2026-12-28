@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified for Android USB Tray to frame IPv4 and IPv6 packets in a shared stream.
  */
 
 use super::byte_buffer::ByteBuffer;

@@ -1,0 +1,16 @@
+Android USB Tray
+https://github.com/ghostroller/android-usb-tray
+
+Android USB Tray includes portions of gnirehtet v2.5.1
+Copyright (C) 2017 Genymobile
+https://github.com/Genymobile/gnirehtet/tree/v2.5.1
+Licensed under the Apache License, Version 2.0.
+
+The Rust relay is based on the gnirehtet-dualstack fork, with changes for
+managed relay sessions, IPv6 forwarding and embedding in the desktop app.
+https://github.com/ghostroller/gnirehtet-dualstack/tree/bc45b18b4863e9802e9eb35ccc059a1c4dbffaa7/relay-rust
+
+The Android companion uses gnirehtet's Binary and IPPacketOutputStream
+classes with changes to packet framing for IPv4 and IPv6.
+
+ADB and scrcpy are separate, user-installed programs.

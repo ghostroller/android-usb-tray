@@ -28,7 +28,9 @@ Keep the existing release keystore on the signing machine outside the checkout. 
 powershell -ExecutionPolicy Bypass -File .\android\build-apk.ps1 -SigningKeystore C:\signing\tray.p12 -SigningAlias tray
 ```
 
-Use the same signing key for distributed upgrades and increment `versionCode` for each released APK version.
+The APK distributed with the Windows v0.1.1 release is v0.1.2 (version code 4) and uses a new release signing key. To migrate from the old signing identity, disconnect the VPN, uninstall the old Android USB Tray VPN app, install the new APK and grant VPN consent again. Uninstalling clears that app's local data. Ordinary USB mirroring does not require this APK.
+
+Use the same signing key for subsequent distributed upgrades and increment `versionCode` for each new APK version.
 
 ## Session behavior
 

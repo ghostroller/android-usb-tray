@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified for Android USB Tray to share transport checksum helpers.
  */
 
 use super::ip_packet::{checksum_sum, finish_checksum};
